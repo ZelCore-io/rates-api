@@ -3,6 +3,7 @@ import * as log from '../lib/log';
 import { CoinGecko, BitPay, CryptoCompare, LiveCoinWatch } from './providers';
 import { getBstockPrices, isBstocksDegraded, getLastGoodBstockPrices } from './bstocks';
 import { getFallbackUsdPrices } from './blockbookMirror';
+import { buildFiatRates } from './fiatRates';
 import { PricesResponse, CryptoPrice, ICurrencyRate } from '../types';
 
 /**
@@ -36,8 +37,8 @@ export const cryptoCompareAliases: Record<string, { provider: string, id: string
 /**
  * Fetches and aggregates cryptocurrency prices and fiat rates from multiple providers.
  *
- * This function retrieves fiat rates from BitPay and cryptocurrency prices from CoinGecko,
- * CryptoCompare, and LiveCoinWatch. It handles errors from each provider and compiles the data
+ * This function retrieves fiat rates from CoinGecko (BitPay as fallback, see `buildFiatRates`)
+ * and cryptocurrency prices from CoinGecko, CryptoCompare, and LiveCoinWatch. It handles errors from each provider and compiles the data
  * into a unified `PricesResponse` object.
  *
  * @async
@@ -59,14 +60,15 @@ export async function getAll(): Promise<PricesResponse> {
   const processed: CryptoPrice[] = [];
   const fiat: ICurrencyRate[] = [];
   const errors: Record<string, any> = {};
+  let bitpayRates: ICurrencyRate[] = [];
 
   // Fetch fiat rates from BitPay
   try {
-    const bitpayRates = await BitPay.getInstance().getFiatRates();
-    if (!bitpayRates[1]?.code) {
+    const rates = await BitPay.getInstance().getFiatRates();
+    if (!rates[1]?.code) {
       throw new Error('BitPay did not return expected data');
     }
-    fiat.push(...bitpayRates);
+    bitpayRates = rates;
   } catch (e) {
     log.error('BitPay error');
     log.error(e);
@@ -123,6 +125,22 @@ export async function getAll(): Promise<PricesResponse> {
         });
       }
     });
+  }
+
+  // Fiat rates: CoinGecko's exchange_rates where it lists the code, BitPay
+  // (which quotes BTC ~1% under market) anchored to CoinGecko's BTC/USD for
+  // the rest, raw BitPay when CoinGecko has no price at all.
+  let cgFiatRates: Record<string, number> | null = null;
+  try {
+    cgFiatRates = await CoinGecko.getInstance().getBtcExchangeRates();
+  } catch (e) {
+    log.error('CoinGecko exchange_rates error');
+    log.error(e);
+  }
+  const fiatRates = buildFiatRates(bitpayRates, cgFiatRates, bitcoinUsd ?? null);
+  fiat.push(...fiatRates.fiat);
+  if (fiatRates.source !== 'coingecko' && bitpayRates.length > 0) {
+    errors.coingeckoFiat = true;
   }
 
   // Fetch cryptocurrency prices from CryptoCompare

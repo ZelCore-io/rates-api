@@ -237,3 +237,60 @@ describe('coins CoinGecko stopped tracking (the explorers\' fallback coins)', ()
     expect(mockedFallback).not.toHaveBeenCalled();
   });
 });
+
+// BitPay quotes BTC ~1% under market in every currency, so fiat rates come
+// from CoinGecko's exchange_rates, with BitPay rescaled or raw as fallback.
+describe('fiat rates', () => {
+  const BP = [
+    { code: 'BTC', name: 'Bitcoin', rate: 1 },
+    { code: 'USD', name: 'US Dollar', rate: 59388.6 },
+    { code: 'EUR', name: 'Eurozone Euro', rate: 54663.6 },
+  ];
+  const CG = { usd: 59943.2, eur: 55165.6 };
+  const btcRow = (price: number) => ({
+    id: 'bitcoin', current_price: price, circulating_supply: 1, total_volume: 1, price_change_percentage_24h: 0, market_cap: 1, market_cap_rank: 1, total_supply: 1, price_change_percentage_7d_in_currency: 0,
+  });
+
+  beforeEach(() => {
+    MockedBitPay.getInstance.mockReturnValue({ getFiatRates: jest.fn().mockResolvedValue(BP) } as never);
+    mockedGetBstockPrices.mockResolvedValue([]);
+    mockedIsBstocksDegraded.mockReturnValue(false);
+  });
+
+  it('serves CoinGecko fiat rates over BitPay', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+      getBtcExchangeRates: jest.fn().mockResolvedValue(CG),
+    } as never);
+
+    const result = await getAll();
+
+    expect(result.fiat.find((r) => r.code === 'USD')?.rate).toBe(59943.2);
+    expect(result.fiat.map((r) => r.code)).toEqual(['BTC', 'USD', 'EUR']);
+    expect(result.errors?.coingeckoFiat).toBeUndefined();
+  });
+
+  it('rescales BitPay by the markets BTC/USD when exchange_rates fails', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn((_ids: string[], vs = 'btc') => Promise.resolve([btcRow(vs === 'usd' ? 59943.2 : 1)])),
+      getBtcExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+    } as never);
+
+    const result = await getAll();
+
+    expect(result.fiat.find((r) => r.code === 'USD')?.rate).toBeCloseTo(59943.2, 6);
+    expect(result.errors?.coingeckoFiat).toBe(true);
+  });
+
+  it('keeps raw BitPay when CoinGecko is down', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+      getBtcExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+    } as never);
+
+    const result = await getAll();
+
+    expect(result.fiat).toEqual(BP);
+    expect(result.errors?.coingeckoFiat).toBe(true);
+  });
+});

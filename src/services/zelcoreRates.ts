@@ -1,6 +1,7 @@
 import { coinAggregatorIDs } from './coinAggregatorIDs';
 import * as log from '../lib/log';
 import { CoinGecko, CryptoCompare, BitPay, LiveCoinWatch } from './providers';
+import { buildFiatRates } from './fiatRates';
 import {
   ICurrencyRate,
   RatesData,
@@ -12,7 +13,8 @@ import {
 /**
  * Fetches exchange rates and price data from various providers and aggregates them.
  *
- * This function retrieves fiat rates from BitPay and cryptocurrency prices from CoinGecko,
+ * This function retrieves fiat rates from CoinGecko (BitPay as fallback, see `buildFiatRates`)
+ * and cryptocurrency prices from CoinGecko,
  * CryptoCompare, and LiveCoinWatch. It handles errors gracefully and returns an aggregated
  * `RatesData` object containing the data and any errors that occurred.
  *
@@ -150,7 +152,22 @@ export async function getAll(): Promise<RatesData> {
   efg.TUSDOLD = efg.TUSD;
   efg['USDC.E'] = efg.USDC;
 
-  rates[0] = bitpayData;
+  // Fiat rates: CoinGecko's exchange_rates over BitPay, which quotes BTC ~1%
+  // under market. v1 has no CoinGecko USD markets row, so without
+  // exchange_rates BitPay is served as is.
+  let cgFiatRates: Record<string, number> | null = null;
+  try {
+    cgFiatRates = await CoinGecko.getInstance().getBtcExchangeRates();
+  } catch (e) {
+    log.error('CoinGecko exchange_rates error');
+    log.error(e);
+  }
+  const fiatRates = buildFiatRates(bitpayData, cgFiatRates, null);
+  if (fiatRates.source !== 'coingecko' && bitpayData.length > 0) {
+    errors.errors.coingeckoFiat = true;
+  }
+
+  rates[0] = fiatRates.fiat;
   rates[1] = efg;
   rates[2] = errors;
 
