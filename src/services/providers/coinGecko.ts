@@ -281,6 +281,35 @@ export class CoinGecko {
   }
 
   /**
+   * Retrieves BTC exchange rates (`exchange_rates`): how many units of each
+   * currency one BTC buys, keyed by CoinGecko's lowercase code. Used to build
+   * the fiat list served to wallets. Cached for the instance TTL (1 minute).
+   *
+   * @returns `{code: units per BTC}`, e.g. `{ usd: 59943.2, eur: 55165.6 }`.
+   * @throws The underlying Axios error, or when the body has no `rates` object.
+   */
+  public async getBtcExchangeRates(): Promise<Record<string, number>> {
+    const cacheKey = 'exchange_rates';
+    const cachedData = this.cache.get(cacheKey);
+    if (cachedData) {
+      return cachedData;
+    }
+
+    const response = await this.get('exchange_rates');
+    const rates = response?.data?.rates;
+    if (!rates || typeof rates !== 'object') {
+      throw new Error('CoinGecko exchange_rates returned no rates');
+    }
+    const data: Record<string, number> = {};
+    Object.entries(rates as Record<string, { value: number }>).forEach(([code, entry]) => {
+      data[code] = entry?.value;
+    });
+
+    this.cache.set(cacheKey, data);
+    return data;
+  }
+
+  /**
    * Retrieves current prices (`simple/price`). Uncached and never retried;
    * see `getSupportedVsCurrencies`.
    *
