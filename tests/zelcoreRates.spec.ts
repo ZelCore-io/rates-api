@@ -91,3 +91,39 @@ it('still prefers the CryptoCompare ONGAS and TENT prices when they exist', asyn
   expect(result[1].ONG).toBe(9.8e-7);
   expect(result[1].GLINK).toBe(1.3e-8);
 });
+
+describe('fiat rates', () => {
+  const BP = [
+    { code: 'BTC', name: 'Bitcoin', rate: 1 },
+    { code: 'USD', name: 'US Dollar', rate: 59388.6 },
+    { code: 'EUR', name: 'Eurozone Euro', rate: 54663.6 },
+  ];
+
+  beforeEach(() => {
+    MockedBitPay.getInstance.mockReturnValue({ getFiatRates: jest.fn().mockResolvedValue(BP) } as never);
+  });
+
+  it('serves CoinGecko fiat rates over BitPay', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+      getBtcExchangeRates: jest.fn().mockResolvedValue({ usd: 59943.2, eur: 55165.6 }),
+    } as never);
+
+    const result = await getAll();
+
+    expect(result[0].find((r) => r.code === 'USD')?.rate).toBe(59943.2);
+    expect(result[2].errors).not.toHaveProperty('coingeckoFiat');
+  });
+
+  it('keeps raw BitPay when exchange_rates fails', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+      getBtcExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+    } as never);
+
+    const result = await getAll();
+
+    expect(result[0]).toEqual(BP);
+    expect(result[2].errors.coingeckoFiat).toBe(true);
+  });
+});
