@@ -1,6 +1,8 @@
 import apicache from 'apicache';
 import expressPrometheusMiddleware from 'express-prometheus-middleware';
-import express, { Request, Response, Application } from 'express';
+import express, {
+  Request, Response, Application, NextFunction,
+} from 'express';
 import apiService from './services/apiServices';
 
 const cache = apicache.middleware;
@@ -168,5 +170,19 @@ export default (app: Application): void => {
    */
   app.post('/v2/check-contracts', (req: Request, res: Response) => {
     apiService.checkContractsV2(req, res);
+  });
+
+  /**
+   * Answers a body the JSON parser rejected (malformed, too large, wrong
+   * charset) with its 4xx status and a short JSON error, instead of Express's
+   * default handler, which prints the stack and, outside production, returns it.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  app.use((err: { status?: number; type?: string }, req: Request, res: Response, next: NextFunction) => {
+    if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500 && err.type) {
+      res.status(err.status).json({ error: 'Invalid request body' });
+      return;
+    }
+    next(err);
   });
 };

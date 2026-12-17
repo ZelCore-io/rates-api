@@ -1,6 +1,7 @@
 import axios from 'axios';
 
 import * as log from '../lib/log';
+import { isSafeKey } from '../lib/objects';
 import config from '../../config';
 import cgCoins from '../../config/allCoins.json';
 import { CoinGecko } from './providers';
@@ -74,7 +75,8 @@ export let cgTokens: CoinGeckoToken[] = cgCoins;
 /**
  * Map of contract addresses to CoinGecko tokens.
  */
-export const cgContractMap: Record<string, CoinGeckoToken> = {};
+// No prototype: keys are contract addresses from upstream data.
+export const cgContractMap: Record<string, CoinGeckoToken> = Object.create(null);
 
 /**
  * Fetches the latest coin information and updates the global data.
@@ -106,7 +108,7 @@ export async function getLatestCoinInfo(): Promise<void> {
       cgTokens = coinsList as CoinGeckoToken[];
       coinsList.forEach((coin: CoinGeckoToken) => {
         for (const contract of Object.values(coin.platforms)) {
-          if (contract) {
+          if (contract && isSafeKey(contract)) {
             cgContractMap[contract] = coin;
           }
         }

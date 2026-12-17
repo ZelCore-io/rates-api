@@ -10,7 +10,9 @@ import { getBstockHistory as getBstockHistoryData } from './bstocks';
 import { getPriceHistory as getPriceHistoryData, parsePriceHistoryParams, PriceHistoryError } from './priceHistory';
 import * as blockbookMirror from './blockbookMirror';
 import { checkContracts, foundContracts } from './newContracts';
-import { PricesResponse, FoundContractStore, MarketsData, RatesData } from '../types';
+import {
+  PricesResponse, FoundContractStore, MarketsData, RatesData, ContractWithType,
+} from '../types';
 
 /**
  * Stores exchange rates data.
@@ -158,11 +160,19 @@ export function getFoundContracts(): FoundContractStore {
  */
 export async function checkContractsV2(req: Request, res: Response): Promise<void> {
   try {
-    const { contracts } = req.body;
-    const success = checkContracts(contracts);
+    const contracts = req.body?.contracts;
+    const valid = Array.isArray(contracts) && contracts.every(
+      (c) => c !== null && typeof c === 'object' && typeof c.address === 'string',
+    );
+    if (!valid) {
+      res.status(400).json({ error: 'contracts must be an array of objects with a string address' });
+      return;
+    }
+    const success = checkContracts(contracts as ContractWithType[]);
     res.json({ success });
   } catch (error) {
     log.error(error);
+    if (!res.headersSent) res.status(500).json({ error: 'Internal error' });
   }
 }
 

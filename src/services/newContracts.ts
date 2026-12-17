@@ -1,11 +1,15 @@
 import { ContractWithType, FoundContractStore } from '../types';
 import * as log from '../lib/log';
 import { cgContractMap } from './coinAggregatorIDs';
+import { isSafeKey } from '../lib/objects';
 
 /**
  * Stores the found contracts with their occurrence count.
+ *
+ * Keyed by client-supplied addresses, so it has no prototype: a key such as
+ * `__proto__` is then an ordinary entry, never a path to Object.prototype.
  */
-export const foundContracts: FoundContractStore = {};
+export const foundContracts: FoundContractStore = Object.create(null);
 
 /**
  * Checks the provided contracts against the CoinGecko contract map and updates the `foundContracts` store.
@@ -32,12 +36,18 @@ export const foundContracts: FoundContractStore = {};
 export function checkContracts(contracts: ContractWithType[]): boolean {
   try {
     for (const contract of contracts) {
-      const cg = cgContractMap[contract.address];
+      const { address } = contract;
+      // Own keys only: `cgContractMap['__proto__']` is Object.prototype, and
+      // `foundContracts['__proto__'].count += 1` once set Object.prototype.count,
+      // which made every prom-client label check throw (2026-12-16 outage).
+      const cg = isSafeKey(address) && Object.prototype.hasOwnProperty.call(cgContractMap, address)
+        ? cgContractMap[address]
+        : undefined;
       if (cg) {
-        if (foundContracts[contract.address]) {
-          foundContracts[contract.address].count += 1;
+        if (foundContracts[address]) {
+          foundContracts[address].count += 1;
         } else {
-          foundContracts[contract.address] = { zel: contract, cg, count: 1 };
+          foundContracts[address] = { zel: contract, cg, count: 1 };
         }
       }
     }
