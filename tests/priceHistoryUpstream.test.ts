@@ -98,7 +98,11 @@ describe('log redaction of an empty-message connect failure', () => {
       // AggregateError is ES2021; the project's lib target predates it.
       const { AggregateError: Aggregate } = globalThis as unknown as { AggregateError: new (errors: Error[], message: string) => Error };
       const aggregate = Object.assign(new Aggregate([refused], ''), { code: 'ECONNREFUSED' });
-      throw AxiosError.from(aggregate, 'ECONNREFUSED', cfg, { _header: `GET / HTTP/1.1\r\nx-cg-pro-api-key: ${FAKE_KEY}\r\n` });
+      const axiosError = AxiosError.from(aggregate, 'ECONNREFUSED', cfg, { _header: `GET / HTTP/1.1\r\nx-cg-pro-api-key: ${FAKE_KEY}\r\n` });
+      // axios >= 1.19 fills an empty AggregateError message from its members.
+      // Clear it so this test keeps covering the empty-message log path.
+      axiosError.message = '';
+      throw axiosError;
     };
     const client = new AxiosWrapper('http://upstream.invalid/', 0);
     const err = await client.get('coins/markets', { adapter, headers: { 'x-cg-pro-api-key': FAKE_KEY }, params: { ids: 'bitcoin' } })
