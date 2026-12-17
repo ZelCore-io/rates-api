@@ -161,14 +161,17 @@ export function getFoundContracts(): FoundContractStore {
 export async function checkContractsV2(req: Request, res: Response): Promise<void> {
   try {
     const contracts = req.body?.contracts;
-    const valid = Array.isArray(contracts) && contracts.every(
-      (c) => c !== null && typeof c === 'object' && typeof c.address === 'string',
-    );
-    if (!valid) {
-      res.status(400).json({ error: 'contracts must be an array of objects with a string address' });
+    if (!Array.isArray(contracts)) {
+      res.status(400).json({ error: 'contracts must be an array' });
       return;
     }
-    const success = checkContracts(contracts as ContractWithType[]);
+    // Wallets can send entries without an address (a saved token with no
+    // contract), so skip those and still count the rest of the batch.
+    // Unsafe addresses such as "__proto__" are skipped in checkContracts.
+    const usable = contracts.filter(
+      (c): c is ContractWithType => c !== null && typeof c === 'object' && typeof c.address === 'string',
+    );
+    const success = checkContracts(usable);
     res.json({ success });
   } catch (error) {
     log.error(error);
