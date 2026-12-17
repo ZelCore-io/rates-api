@@ -25,6 +25,28 @@ npm start
 After the service has been started, you should be able to browse to it on port 3333.
 Example: http://localhost:3333/rates
 
+`npm start` runs the service once with `ts-node`. If the process crashes it
+exits, so the supervisor (pm2, Docker, systemd) must restart it. For local
+development with reload on file changes, use:
+
+```bash
+npm run dev
+```
+
+Do not run `npm run dev` (nodemon) in production: on a crash nodemon prints
+"app crashed - waiting for file changes" and keeps running, so pm2 sees a
+live process and never restarts it.
+
+### pm2
+
+```bash
+pm2 start npm --name rates-api -- start
+```
+
+pm2 restarts the service whenever it exits. Health check: `GET /health`
+returns `{"status":"ok"}` once the first data refresh has finished and the
+server is listening.
+
 ## Docker
 
 ```bash
