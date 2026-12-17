@@ -1,4 +1,22 @@
 /**
+ * Property names that reach a shared prototype when used as a plain key:
+ * `obj['__proto__']` is Object.prototype itself, and `obj.constructor.prototype`
+ * is too. Writing through them changes every object in the process.
+ */
+const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Whether `key` is safe to use as a property name on a plain object that
+ * holds request or upstream data.
+ *
+ * @param key - The candidate property name.
+ * @returns `false` for `__proto__`, `constructor` and `prototype`.
+ */
+export function isSafeKey(key: string): boolean {
+  return !UNSAFE_KEYS.has(key);
+}
+
+/**
  * Deeply merges two objects or arrays.
  *
  * This function takes a target and a source and recursively merges properties.
@@ -36,7 +54,9 @@ export function mergeDeep(target: any, source: any) {
     if (!target || typeof target !== 'object' || Array.isArray(target)) {
       target = {};
     }
-    Object.keys(source).forEach((key) => {
+    // JSON.parse keeps "__proto__" as an own key, so upstream JSON can carry
+    // one; merging through it would write into Object.prototype.
+    Object.keys(source).filter(isSafeKey).forEach((key) => {
       if (typeof source[key] === 'object') {
         target[key] = mergeDeep(target[key], source[key]);
       } else {

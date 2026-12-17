@@ -10,7 +10,9 @@ import { getBstockHistory as getBstockHistoryData } from './bstocks';
 import { getPriceHistory as getPriceHistoryData, parsePriceHistoryParams, PriceHistoryError } from './priceHistory';
 import * as blockbookMirror from './blockbookMirror';
 import { checkContracts, foundContracts } from './newContracts';
-import { PricesResponse, FoundContractStore, MarketsData, RatesData } from '../types';
+import {
+  PricesResponse, FoundContractStore, MarketsData, RatesData, ContractWithType,
+} from '../types';
 
 /**
  * Stores exchange rates data.
@@ -158,11 +160,22 @@ export function getFoundContracts(): FoundContractStore {
  */
 export async function checkContractsV2(req: Request, res: Response): Promise<void> {
   try {
-    const { contracts } = req.body;
-    const success = checkContracts(contracts);
+    const contracts = req.body?.contracts;
+    if (!Array.isArray(contracts)) {
+      res.status(400).json({ error: 'contracts must be an array' });
+      return;
+    }
+    // Wallets can send entries without an address (a saved token with no
+    // contract), so skip those and still count the rest of the batch.
+    // Unsafe addresses such as "__proto__" are skipped in checkContracts.
+    const usable = contracts.filter(
+      (c): c is ContractWithType => c !== null && typeof c === 'object' && typeof c.address === 'string',
+    );
+    const success = checkContracts(usable);
     res.json({ success });
   } catch (error) {
     log.error(error);
+    if (!res.headersSent) res.status(500).json({ error: 'Internal error' });
   }
 }
 
