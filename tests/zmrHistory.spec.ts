@@ -8,7 +8,7 @@ import { AxiosWrapper } from '../src/lib/axios';
 import { NoirTrade } from '../src/services/providers/noirTrade';
 import type { NoirTradeTicker } from '../src/services/providers/noirTrade';
 import {
-  _resetZmrHistoryForTests, bucketTrades, changePct, closeZmrHistory, getSamples, maybePrefill, needsPrefill,
+  MAX_CHANGE_FACTOR, _resetZmrHistoryForTests, bucketTrades, changePct, closeZmrHistory, getSamples, maybePrefill, needsPrefill,
   openZmrHistory, prefillFromTrades, prune, recordZmrSample, sampleNear, toSample, warmStart, zmrChanges,
 } from '../src/services/zmrHistory';
 import {
@@ -92,6 +92,19 @@ describe('zmrHistory', () => {
       expect(zmrChanges(0.6, NOW)).toEqual({ change24h: 0 });
     });
 
+    it(`treats a reference over ${MAX_CHANGE_FACTOR}x away from the price as missing`, () => {
+      seed([[7 * DAY, 99], [DAY, 0.000000001]]);
+      expect(zmrChanges(0.6, NOW)).toEqual({ change24h: 0 });
+      _resetZmrHistoryForTests();
+      seed([[7 * DAY, 0.000000001], [DAY, 99]]);
+      expect(zmrChanges(0.6, NOW)).toEqual({ change24h: 0 });
+      _resetZmrHistoryForTests();
+      seed([[7 * DAY, 1.2], [DAY, 0.3]]); // exactly 2x and 1/2x: still given
+      const c = zmrChanges(0.6, NOW);
+      expect(c.change24h).toBeCloseTo(100);
+      expect(c.change7d).toBeCloseTo(-50);
+    });
+
     it('ignores a junk current price', () => {
       seed([[DAY, 0.5]]);
       expect(zmrChanges(Number.NaN, NOW)).toEqual({ change24h: 0 });
@@ -149,13 +162,13 @@ describe('zmrHistory', () => {
       openZmrHistory(file, NOW);
       expect(getSamples()).toEqual([
         {
-          ts: NOW - 3 * HOUR, usd: 0.5, btc: 0.000005, source: 'rates-api',
+          ts: NOW - 3 * HOUR, usd: 0.5, usdt: 0.5, btc: 0.000005, source: 'rates-api',
         },
         {
-          ts: NOW - 2 * HOUR - 30 * MIN, usd: 0.55, btc: 0.0000055, source: 'rates-api',
+          ts: NOW - 2 * HOUR - 30 * MIN, usd: 0.55, usdt: 0.55, btc: 0.0000055, source: 'rates-api',
         },
         {
-          ts: NOW, usd: 0.6, btc: 0.000006, source: 'rates-api',
+          ts: NOW, usd: 0.6, usdt: 0.6, btc: 0.000006, source: 'rates-api',
         },
       ]);
       const raw = new Database(file, { readonly: true });
@@ -173,9 +186,36 @@ describe('zmrHistory', () => {
       const raw = new Database(file);
       // The hour starting 7 d 1 h ago closes exactly 7 d ago.
       raw.prepare(`INSERT INTO price_hourly (coin, hour_ts, open_usd, usd, btc, samples, source)
-        VALUES ('zecnero', ?, 0.2, 0.3, NULL, 6, 'rates-api')`).run(NOW - 7 * DAY - HOUR);
+        VALUES ('zecnero', ?, 0.2, 0.4, NULL, 6, 'rates-api')`).run(NOW - 7 * DAY - HOUR);
       raw.close();
-      expect(zmrChanges(0.6, NOW).change7d).toBeCloseTo(100);
+      expect(zmrChanges(0.6, NOW).change7d).toBeCloseTo(50);
+    });
+
+    it('omits change7d when the hourly close 7 d ago is an outlier', () => {
+      openZmrHistory(file, NOW);
+      const raw = new Database(file);
+      raw.prepare(`INSERT INTO price_hourly (coin, hour_ts, open_usd, usd, btc, samples, source)
+        VALUES ('zecnero', ?, 99, 99, NULL, 1, 'noirtrade-trades')`).run(NOW - 7 * DAY - HOUR);
+      raw.close();
+      expect(zmrChanges(0.6, NOW)).toEqual({ change24h: 0 });
+    });
+
+    it('adds the usdt column to a file created before it existed, and warms only from rows that have it', () => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const old = new Database(file);
+      old.exec(`CREATE TABLE price_samples (coin TEXT NOT NULL, ts INTEGER NOT NULL, usd REAL NOT NULL, btc REAL,
+        source TEXT NOT NULL, PRIMARY KEY (coin, ts)) WITHOUT ROWID`);
+      old.prepare("INSERT INTO price_samples VALUES ('zecnero', ?, 0.6, NULL, 'rates-api')").run(NOW - 10 * MIN);
+      old.close();
+      openZmrHistory(file, NOW);
+      expect(getSamples()).toEqual([{
+        ts: NOW - 10 * MIN, usd: 0.6, usdt: null, btc: null, source: 'rates-api',
+      }]);
+      expect(warmStart(NOW)).toBeNull(); // no USDT price: a cold start
+      recordZmrSample(1.2, null, NOW, 0.6);
+      _resetZmrHistoryForTests();
+      openZmrHistory(file, NOW);
+      expect(getSamples().map((s) => s.usdt)).toEqual([null, 0.6]);
     });
 
     it('drops junk rows read back from the file', () => {
@@ -213,6 +253,32 @@ describe('zmrHistory', () => {
       recordZmrSample(0.5, null, NOW);
       _resetZmrHistoryForTests();
       openZmrHistory(file, NOW);
+      expect(getSamples()).toHaveLength(1);
+    });
+
+    it('keeps only the newest few quarantined files', () => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      [1, 2, 3, 4].forEach((n) => {
+        fs.writeFileSync(`${file}.corrupt-${NOW - n * HOUR}`, 'old');
+        fs.writeFileSync(`${file}.corrupt-${NOW - n * HOUR}-wal`, 'old');
+      });
+      fs.writeFileSync(file, 'this is not a database'.repeat(100));
+      openZmrHistory(file, NOW);
+      expect(fs.readdirSync(path.dirname(file)).filter((f) => f.includes('.corrupt-')).sort()).toEqual([
+        `rates-history.sqlite.corrupt-${NOW - 2 * HOUR}`, `rates-history.sqlite.corrupt-${NOW - 2 * HOUR}-wal`,
+        `rates-history.sqlite.corrupt-${NOW - HOUR}`, `rates-history.sqlite.corrupt-${NOW - HOUR}-wal`,
+        `rates-history.sqlite.corrupt-${NOW}`,
+      ].sort());
+    });
+
+    it('leaves the file alone on an error that is not corruption, and keeps history in memory', () => {
+      fs.mkdirSync(file, { recursive: true }); // a directory where the file should be: SQLITE_CANTOPEN
+      fs.writeFileSync(path.join(file, 'keep'), 'x');
+      openZmrHistory(file, NOW);
+      expect(fs.statSync(file).isDirectory()).toBe(true);
+      expect(fs.existsSync(path.join(file, 'keep'))).toBe(true);
+      expect(fs.readdirSync(path.dirname(file)).filter((f) => f.includes('.corrupt-'))).toEqual([]);
+      recordZmrSample(0.5, null, NOW);
       expect(getSamples()).toHaveLength(1);
     });
 
@@ -254,10 +320,10 @@ describe('zmrHistory', () => {
       };
       expect(bucketTrades(body, NOW + 5 * MIN)).toEqual([
         {
-          ts: b0, usd: 0.6, btc: null, source: 'noirtrade-trades',
+          ts: b0, usd: 0.6, usdt: 0.6, btc: null, source: 'noirtrade-trades',
         },
         {
-          ts: b0 + step, usd: 0.6000000000000001, btc: null, source: 'noirtrade-trades',
+          ts: b0 + step, usd: 0.6000000000000001, usdt: 0.6000000000000001, btc: null, source: 'noirtrade-trades',
         },
       ]);
       expect(bucketTrades(null, NOW)).toEqual([]);
@@ -275,7 +341,7 @@ describe('zmrHistory', () => {
       }));
       expect(await prefillFromTrades(NOW)).toBe(1);
       expect(get).toHaveBeenCalledWith('historical_trades', expect.objectContaining({
-        params: { ticker_id: 'ZMR_USDT', limit: 1000 },
+        params: { ticker_id: 'ZMR_USDT', limit: 500 },
         headers: { 'User-Agent': 'rates-api/1.0' },
       }));
       expect(getSamples().map((s) => [s.usd, s.source])).toEqual([[0.5, 'noirtrade-trades'], [0.9, 'rates-api']]);
@@ -283,6 +349,40 @@ describe('zmrHistory', () => {
       expect(raw.prepare('SELECT source, COUNT(*) n FROM price_samples GROUP BY source ORDER BY source').all())
         .toEqual([{ source: 'noirtrade-trades', n: 1 }, { source: 'rates-api', n: 1 }]);
       raw.close();
+    });
+
+    it('drops an in-bounds outlier trade before bucketing', () => {
+      const step = config.zmrHistorySampleMs;
+      const b0 = Math.floor((NOW - DAY) / step) * step;
+      const body = {
+        buy: [trade('0.6', b0 - step + MIN), trade('0.000000001', b0 + MIN), trade('0.62', b0 + step + MIN)],
+        sell: [trade('99', b0 + 2 * step + MIN), trade('0.58', b0 + 3 * step + MIN), trade('0.95', b0 + 3 * step + 2 * MIN)],
+      };
+      // Median of all six is 0.61; 1e-9, 99 and 0.95 (+56%) are past zmrMaxJumpRatio of it.
+      expect(bucketTrades(body, NOW).map((s) => [s.ts, s.usd])).toEqual([
+        [b0 - step, 0.6], [b0 + step, 0.62], [b0 + 3 * step, 0.58],
+      ]);
+    });
+
+    it('a 1e-9 or a 99 print about 24 h ago does not reach change24h or the hourly table', async () => {
+      openZmrHistory(file, NOW);
+      const step = config.zmrHistorySampleMs;
+      const b0 = Math.floor((NOW - DAY) / step) * step;
+      const fill = [];
+      for (let t = NOW - 2 * DAY; t < NOW - DAY - HOUR; t += step) fill.push(trade('0.6', t));
+      get.mockResolvedValueOnce(axiosResponse({
+        buy: [...fill, trade('0.000000001', b0 + MIN), trade('0.59', b0 - 2 * step + MIN)],
+        sell: [trade('99', b0 + step + MIN), trade('0.61', b0 + 3 * step + MIN)],
+      }));
+      expect(await prefillFromTrades(NOW)).toBeGreaterThan(0);
+      expect(getSamples().every((s) => s.usd > 0.5 && s.usd < 0.7)).toBe(true);
+      const c = zmrChanges(0.6, NOW);
+      expect(Math.abs(c.change24h)).toBeLessThan(5);
+      const raw = new Database(file, { readonly: true });
+      const hourly = raw.prepare('SELECT open_usd, usd FROM price_hourly').all() as { open_usd: number; usd: number }[];
+      raw.close();
+      expect(hourly.length).toBeGreaterThan(0);
+      expect(hourly.every((h) => h.open_usd > 0.5 && h.open_usd < 0.7 && h.usd > 0.5 && h.usd < 0.7)).toBe(true);
     });
 
     it('survives an outage or a junk body', async () => {
@@ -328,6 +428,27 @@ describe('zmrHistory', () => {
       const quote = await getZmrQuote();
       expect(quote?.price).toBeCloseTo(0.6);
       expect(hasZmrQuote()).toBe(true);
+    });
+
+    it('warms the anchor with the stored USDT price, not the USD one', () => {
+      recordZmrSample(1.2, null, NOW - 20 * MIN, 0.6); // USDT at 2 USD
+      recordZmrSample(1.22, null, NOW - 10 * MIN, 0.61);
+      expect(warmStart(NOW)?.price).toBeCloseTo(0.605);
+    });
+
+    it('zmrRow stores the ticker USDT price alongside the USD one', async () => {
+      jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate'] });
+      get.mockImplementation(async (url: string) => (url === 'tickers'
+        ? axiosResponse([ticker()])
+        : axiosResponse({ buy: [], sell: [] })));
+      recordZmrSample(0.6, null, NOW - 10 * MIN);
+      startZmrHistory(file, NOW);
+      const quote = await getZmrQuote();
+      expect(quote).not.toBeNull();
+      zmrRow(quote, 100_000, 2);
+      const own = getSamples().find((s) => s.ts === NOW)!;
+      expect(own.usd).toBeCloseTo(2 * quote!.price);
+      expect(own.usdt).toBeCloseTo(quote!.price);
     });
 
     it('keeps the junk guards: a far-off price is still held back', async () => {

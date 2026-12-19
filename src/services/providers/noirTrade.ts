@@ -40,6 +40,9 @@ export interface NoirTradeTrades {
   sell: unknown[];
 }
 
+/** `historical_trades` returns at most this many trades, so we ask for no more. */
+export const NOIRTRADE_TRADES_LIMIT = 500;
+
 /** The tickers body is ~10 KB; refuse anything past 1 MB instead of buffering it. */
 const MAX_BODY_BYTES = 1024 * 1024;
 
@@ -131,7 +134,7 @@ export class NoirTrade {
     }
     try {
       const response = await this.client.get('historical_trades', {
-        params: { ticker_id: tickerId, limit: 1000 },
+        params: { ticker_id: tickerId, limit: NOIRTRADE_TRADES_LIMIT },
         headers: { 'User-Agent': 'rates-api/1.0' },
         maxContentLength: MAX_BODY_BYTES,
         maxBodyLength: MAX_BODY_BYTES,

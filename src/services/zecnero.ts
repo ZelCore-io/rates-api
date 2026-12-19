@@ -340,7 +340,7 @@ export function zmrRow(quote: ZmrQuote | null, bitcoinUsd: number | undefined, t
   // The ticker has no change fields: they come from our own price history.
   // Only a fresh price joins it; a last-known-good one would flatten it.
   const { change24h, change7d } = zmrChanges(usd);
-  if (!isZmrDegraded()) recordZmrSample(usd, usd / bitcoinUsd);
+  if (!isZmrDegraded()) recordZmrSample(usd, usd / bitcoinUsd, Date.now(), quote.price);
   // `rank` is left out, as on the bStock rows: rank 0 would sort first.
   // `change7d` is left out until 7 days of history exist.
   return {

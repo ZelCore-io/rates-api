@@ -129,8 +129,9 @@ API key). It is a single thin market, so treat the price as indicative.
   absent for about 5 minutes after a deploy. The anchor is then filled to 30
   samples with the median of those fetches. A restart with our own stored
   samples from the last 30 minutes (`config.zmrWarmStartMaxAgeMs`) skips this:
-  the anchor starts from their median and the first fetch in band of it is
-  served at once.
+  the anchor starts from their median ZMR/USDT price and the first fetch in
+  band of it is served at once. A first price far from it then needs the jump
+  rule (15 of the last 29 fetches), not the cold-start rule.
 - Residual risk: someone who controls this thin book can still move the price.
   To move the anchor by up to 1.5x they need more accepted prints at the new
   level than the anchor holds other samples: 16, also right after a cold start
@@ -161,25 +162,36 @@ API key). It is a single thin market, so treat the price as indicative.
   checkout (`data/` is gitignored, so `git pull` deploys keep it). Override
   with the `RATES_HISTORY_DB` env var. Keep the file (and its `-wal`/`-shm`
   files) across deploys; deleting it only loses history.
-- `price_samples(coin, ts, usd, btc, source)`: one accepted price per 10 min
+- `price_samples(coin, ts, usd, usdt, btc, source)`: one accepted price per 10 min
   (`source = 'rates-api'`, only fresh prices, never a last-known-good one),
   kept 8 days. When the last 24h has a gap over 1h or does not reach back 24h
   (a fresh install, downtime), it is prefilled from NoirTrade's public
-  `GET /api/v1/historical_trades?ticker_id=ZMR_USDT&limit=1000` (at most 500
-  trades, about 2 days; fetched at most every 30 min): trades are bucketed to
-  10 min, median price per bucket, `source = 'noirtrade-trades'`, `btc` null,
-  and never overwrite a bucket that already has a sample.
+  `GET /api/v1/historical_trades?ticker_id=ZMR_USDT&limit=500` (at most 500
+  trades, about 2 days; fetched at most every 30 min): trades more than
+  `config.zmrMaxJumpRatio` (50%) off the median of all fetched trades are
+  dropped, the rest are bucketed to 10 min, median price per bucket,
+  `source = 'noirtrade-trades'`, `btc` null, and never overwrite a bucket
+  that already has a sample.
 - `price_hourly(coin, hour_ts, open_usd, usd, btc, samples, source)`: each
   closed hour rolled up from the samples (`usd` is the close), kept 365 days.
 - `change24h` = (price / sample nearest 24h ago - 1) x 100, using a sample
   within 1h of 24h ago; 0 when there is none. `change7d` likewise with the
   sample within 3h of 7 days ago, else the nearest hourly close; left out of
-  the row until then.
+  the row until then. A reference under half or over twice the current price
+  is treated as missing (`MAX_CHANGE_FACTOR`), so one stray print can't show
+  as an absurd change.
 - Rows read back are validated (price within the absolute bounds, timestamp
-  in the window, known source). A file SQLite can't open is moved aside as
-  `<file>.corrupt-<ms>` and a new one is created. If better-sqlite3 fails to
-  load (a native module: run `npm install` on deploy), history is kept in
-  memory only and the service still serves rates.
+  in the window, known source). A corrupt file (SQLITE_CORRUPT,
+  SQLITE_NOTADB or a failed quick_check) is moved aside as
+  `<file>.corrupt-<ms>` (the newest 3 are kept) and a new one is created; any
+  other open error (busy, locked, no access) leaves the file alone and keeps
+  history in memory only.
+- better-sqlite3 is an `optionalDependencies` entry (exact pin): it is a
+  native module, normally a prebuilt binary downloaded from its GitHub
+  release, else built with python/make/g++. If that fails, `npm install`
+  still succeeds without it; history is then kept in memory only (lost on
+  restart, refilled from the trades prefill, no change7d for 7 days) and the
+  service still serves rates. The startup log says so.
 
 ## Update Documentation
 
