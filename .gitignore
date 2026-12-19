@@ -353,3 +353,6 @@ ASALocalRun/
 
 # NVidia Nsight GPU debugger configuration file
 *.nvuser
+
+# Local price history (SQLite), one per server: keep across deploys
+data/

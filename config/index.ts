@@ -1,3 +1,5 @@
+import path from 'path';
+
 export const config = {
   server: {
     port: 3333,
@@ -184,6 +186,28 @@ export const config = {
   // expired), this many consistent fetches (of the last 2 * zmrColdStartRuns - 1)
   // before the first price is served.
   zmrColdStartRuns: 5,
+  // ZMR price history for its 24 h and 7 d change (see services/zmrHistory.ts).
+  // A local SQLite file, gitignored, one per server. The default sits in the
+  // checkout's data/ dir, which `git pull` deploys leave alone; keep it (and
+  // its -wal/-shm files) across deploys. RATES_HISTORY_DB overrides it.
+  ratesHistoryDbFile: process.env.RATES_HISTORY_DB || path.join(__dirname, '..', 'data', 'rates-history.sqlite'),
+  // One accepted price is stored per this period, and NoirTrade trades are
+  // bucketed into periods this long when prefilling.
+  zmrHistorySampleMs: 10 * 60 * 1000,
+  // Samples older than this are pruned (7 d change plus a day of slack).
+  zmrHistoryMaxAgeMs: 8 * 24 * 60 * 60 * 1000,
+  // The reference price for a change is the sample closest to 24 h (7 d) ago,
+  // and only within this distance of it; otherwise that change is not given.
+  zmrChange24hToleranceMs: 60 * 60 * 1000,
+  zmrChange7dToleranceMs: 3 * 60 * 60 * 1000,
+  // After a restart, the anchor starts from our own samples this recent, so
+  // ZMR is served on the first in-band fetch instead of after a cold start.
+  zmrWarmStartMaxAgeMs: 30 * 60 * 1000,
+  // The history is prefilled from NoirTrade's trades while it has a gap of
+  // more than this in the last 24 h or does not reach back 24 h.
+  zmrHistoryMaxGapMs: 60 * 60 * 1000,
+  // historical_trades is fetched at most this often (success or failure).
+  noirTradeTradesCacheMs: 30 * 60 * 1000,
 };
 
 export default config;

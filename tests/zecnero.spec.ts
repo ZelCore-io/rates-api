@@ -9,6 +9,7 @@ import {
   _clearZmrForTests, getZmrQuote, hasZmrQuote, isZmrDegraded, rejectReason, zmrMarket, zmrRow,
 } from '../src/services/zecnero';
 import config from '../config';
+import { _resetZmrHistoryForTests } from '../src/services/zmrHistory';
 
 const axiosResponse = <T>(data: T): AxiosResponse<T> => ({
   data,
@@ -43,6 +44,7 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
 
   beforeEach(() => {
     _clearZmrForTests();
+    _resetZmrHistoryForTests();
     NoirTrade.getInstance()._clearCacheForTests();
     get = jest.spyOn(AxiosWrapper.prototype, 'get');
   });
