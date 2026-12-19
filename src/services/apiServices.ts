@@ -256,7 +256,6 @@ export async function serviceRefresher(): Promise<void> {
     }
 
     if (marketsUSDFetched && marketsUSDFetched[0]) {
-      log.info(Object.keys(marketsUSDFetched[0]));
       log.info(Object.keys(marketsUSDFetched[0]).length);
       if (Object.keys(marketsUSDFetched[0]).length > 300) {
         marketsUSD = mergeDeep(marketsUSD, marketsUSDFetched);
