@@ -16,6 +16,7 @@ jest.mock('../src/services/zelcoreRatesV2', () => ({
 jest.mock('../src/services/zecnero', () => ({
   ...jest.requireActual('../src/services/zecnero'),
   hasZmrQuote: jest.fn(() => true),
+  getZmrQuote: jest.fn(async () => null),
 }));
 
 // eslint-disable-next-line import/first
@@ -29,7 +30,7 @@ import {
   serviceRefresher, getRatesV2, getRates, getMarketsUsd,
 } from '../src/services/apiServices';
 // eslint-disable-next-line import/first
-import { hasZmrQuote } from '../src/services/zecnero';
+import { getZmrQuote, hasZmrQuote } from '../src/services/zecnero';
 
 const mockedRates = zelcoreRates as jest.Mocked<typeof zelcoreRates>;
 const mockedMarkets = zelcoreMarketsUSD as jest.Mocked<typeof zelcoreMarketsUSD>;
@@ -220,6 +221,23 @@ describe('serviceRefresher — ZMR fails closed once its quote expires (M1)', ()
     const v2 = captureRatesV2();
     expect(v2.crypto.find((c) => c.id === 'zecnero')).toBeUndefined();
     expect(v2.crypto.filter((c) => c.provider === 'coingecko')).toHaveLength(320); // other rows still carried
+  });
+
+  it('reads the ZMR quote once per cycle and hands the same one to v1, markets and v2', async () => {
+    const quote = {
+      price: 0.6, volume: 2700, high: 0.8, low: 0.3,
+    };
+    (getZmrQuote as jest.Mock).mockResolvedValueOnce(quote);
+    mockedRates.getAll.mockResolvedValueOnce([makeFiat(25), keys(310), { errors: {} }] as never);
+    mockedMarkets.getAll.mockResolvedValueOnce([keys(310), { errors: {} }] as never);
+    mockedRatesV2.getAll.mockResolvedValueOnce({ crypto: makeCoins('coingecko', 320), fiat: makeFiat(25), errors: {} });
+    serviceRefresher();
+    await flush();
+
+    expect(getZmrQuote).toHaveBeenCalledTimes(1);
+    expect(mockedRates.getAll).toHaveBeenCalledWith(quote);
+    expect(mockedMarkets.getAll).toHaveBeenCalledWith(quote);
+    expect(mockedRatesV2.getAll).toHaveBeenCalledWith(quote);
   });
 
   it('keeps ZMR while a quote is still served', async () => {

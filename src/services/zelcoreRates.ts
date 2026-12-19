@@ -3,6 +3,7 @@ import * as log from '../lib/log';
 import { CoinGecko, CryptoCompare, BitPay, LiveCoinWatch } from './providers';
 import { buildFiatRates } from './fiatRates';
 import { getZmrQuote, isZmrDegraded, ZMR_SYMBOL } from './zecnero';
+import type { ZmrQuote } from './zecnero';
 import {
   ICurrencyRate,
   RatesData,
@@ -20,6 +21,8 @@ import {
  * `RatesData` object containing the data and any errors that occurred.
  *
  * @async
+ * @param zmrQuote - This cycle's ZMR quote from `getZmrQuote()` (serviceRefresher
+ *   reads it once per cycle); fetched here when omitted.
  * @returns {Promise<RatesData>} The aggregated rates data.
  *
  * @example
@@ -34,7 +37,7 @@ import {
  * fetchRates();
  * ```
  */
-export async function getAll(): Promise<RatesData> {
+export async function getAll(zmrQuote?: ZmrQuote | null): Promise<RatesData> {
   const rates: RatesData = [[], {}, { errors: {} }];
   const efg: CodeRates = {};
   let bitpayData: ICurrencyRate[] = [{ code: 'USD', name: 'US Dollar', rate: 22000 }];
@@ -155,7 +158,7 @@ export async function getAll(): Promise<RatesData> {
 
   // Zecnero: NoirTrade's ZMR/USDT price, crossed to BTC through the USDT
   // rate above (see services/zecnero.ts). Left out without either.
-  const zmr = await getZmrQuote();
+  const zmr = zmrQuote !== undefined ? zmrQuote : await getZmrQuote();
   if (zmr && efg.USDT) efg[ZMR_SYMBOL] = zmr.price * efg.USDT;
   if (isZmrDegraded()) errors.errors.noirtrade = true;
 

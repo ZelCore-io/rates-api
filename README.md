@@ -102,16 +102,27 @@ API key). It is a single thin market, so treat the price as indicative.
 - A ticker is used only with a positive last price, at least
   `config.zmrMinVolumeUsdt` (250 USDT) traded in 24h, both sides of the book
   quoted and not crossed, a spread of at most `config.zmrMaxSpreadRatio` (30%)
-  of mid, a last price within 2x of the bid/ask and inside the 24h low/high,
-  and a price between `config.zmrMinPriceUsdt` and `config.zmrMaxPriceUsdt`
-  (0 and 100). A price more than `config.zmrMaxJumpRatio` (50%) from the last
-  accepted one is held back until it repeats, within 10% of itself, on 3
-  consecutive fetches. Meanwhile, or when a ticker fails, the last accepted
-  quote is served for up to `config.zmrLastGoodMaxAgeMs` (3 days) and
-  `errors.noirtrade` is set. After that ZMR is removed from `/rates`,
-  `/markets` and `/v2/rates`.
-- The tickers response, or a failure, is cached for 60 s
-  (`config.noirTradeCacheMs`); one try with a 5 s timeout, no retries.
+  of mid, a last price within 2x of the bid/ask and inside the 24h low/high
+  (a missing or `"0"` high/low is skipped), and a price between
+  `config.zmrMinPriceUsdt` and `config.zmrMaxPriceUsdt` (0 and 100). These
+  catch junk data and upstream bugs; whoever controls the top of the book
+  passes them with their own orders and trades.
+- Anchor: each price is compared with the median of the prices served over the
+  last 30 minutes (`config.zmrAnchorWindowMs`, one sample per fetch). Within
+  `config.zmrMaxJumpRatio` (50%) of it, the price is served at once. Otherwise
+  it must repeat, each fetch within 10% of the run's first price, on
+  `config.zmrJumpConfirmRuns` (15) consecutive fetches, about 15 minutes.
+  Meanwhile, or when a ticker fails, the last accepted quote is served for up
+  to `config.zmrLastGoodMaxAgeMs` (24 h) and `errors.noirtrade` is set. After
+  that ZMR is removed from `/rates`, `/markets` and `/v2/rates`.
+- Cold start: with nothing accepted yet (after a restart, or once the last
+  accepted quote expired), the first price is served only after
+  `config.zmrColdStartRuns` (5) consistent fetches, so ZMR is absent for about
+  5 minutes after a deploy.
+- The refresher reads the quote once per cycle and hands it to v1 rates, v1
+  markets and v2 rates. The tickers response, or a failure, is cached for 60 s
+  (`config.noirTradeCacheMs`); one try, no retries, and a 5 s bound on the
+  whole request.
 
 ## Update Documentation
 

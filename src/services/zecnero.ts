@@ -34,16 +34,21 @@ export interface ZmrQuote {
 
 let lastGood: { quote: ZmrQuote; at: number } | null = null;
 let freshLastRun = false;
-/** A price held back by the jump guard, and how many fetches in a row gave it. */
-let pending: { price: number; runs: number } | null = null;
+/** One price per fetch while a quote is served (the accepted price, or the
+ * last accepted one when the fetch gave nothing usable): the anchor window. */
+let history: { price: number; at: number }[] = [];
+/** A price held back (cold start or a jump off the anchor): the first price
+ * of the run and every fetch that has repeated it so far. */
+let pending: { first: number; seen: { price: number; at: number }[] } | null = null;
 /** The tickers array (or error) last evaluated, so the refreshers of one cycle,
- * which share one cached fetch, count as one fetch for the jump guard. */
+ * which share one cached fetch, count as one fetch for the guards. */
 let lastSeen: unknown = null;
 
 // eslint-disable-next-line no-underscore-dangle, @typescript-eslint/naming-convention
 export function _clearZmrForTests(): void {
   lastGood = null;
   freshLastRun = false;
+  history = [];
   pending = null;
   lastSeen = null;
 }
@@ -57,26 +62,28 @@ const num = (v: unknown): number => {
   return Number.isFinite(n) ? n : NaN;
 };
 
-const median3 = (a: number, b: number, c: number): number => [a, b, c].sort((x, y) => x - y)[1];
+const median = (xs: number[]): number => {
+  const s = [...xs].sort((x, y) => x - y);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+};
 
 /**
- * Why a ticker can't be used as a fresh price, or `null` when it can. The
- * one thin market is ZMR's only source, so each guard closes a way for one
- * actor (or an upstream bug) to set the price:
+ * Why a ticker can't be used as a fresh price, or `null` when it can. These
+ * checks catch junk data and upstream bugs; they do not stop someone who
+ * controls the top of this thin book (their own orders and trades satisfy
+ * every one of them). Manipulation is slowed by the anchor in `getZmrQuote`.
  *
  * - no finite, positive last price (unlisted, halted, junk);
- * - under `config.zmrMinVolumeUsdt` traded in 24 h: the last price is old
- *   (the ticker has no timestamp to say how old) or a few cheap self-trades
- *   could set it;
- * - an empty or crossed side of the book: nothing to check the price against;
- * - a spread over `config.zmrMaxSpreadRatio` of mid: whoever controls a wide
- *   book controls any band derived from it;
+ * - under `config.zmrMinVolumeUsdt` traded in 24 h: a dead market whose last
+ *   price may be old (the ticker has no timestamp to say how old);
+ * - an empty or crossed side of the book;
+ * - a spread over `config.zmrMaxSpreadRatio` of mid: no usable price band;
  * - a last price more than 2x away from the bid/ask (a junk print);
- * - a last price outside the ticker's own 24 h low/high, when given;
+ * - a last price outside the ticker's own 24 h low/high. A missing, empty or
+ *   `"0"` high/low means "not given" and skips that side of the check;
  * - a served price (median of last, bid, ask) outside the absolute bounds
  *   `config.zmrMinPriceUsdt`/`zmrMaxPriceUsdt` (e.g. a 1e12 API bug).
- *
- * The jump guard against the last accepted price is in `getZmrQuote`.
  */
 export function rejectReason(t: NoirTradeTicker | undefined): string | null {
   if (!t) return 'missing';
@@ -94,7 +101,7 @@ export function rejectReason(t: NoirTradeTicker | undefined): string | null {
   const low = num(t.low);
   if ((given(t.high) && Number.isNaN(high)) || (given(t.low) && Number.isNaN(low))) return 'malformed 24h range';
   if ((high > 0 && last > high) || (low > 0 && last < low)) return 'last price outside 24h range';
-  const price = median3(last, bid, ask);
+  const price = median([last, bid, ask]);
   if (!(price > config.zmrMinPriceUsdt && price < config.zmrMaxPriceUsdt)) return 'price out of bounds';
   return null;
 }
@@ -102,47 +109,84 @@ export function rejectReason(t: NoirTradeTicker | undefined): string | null {
 /** The quote of a ticker `rejectReason` passed. */
 function toQuote(t: NoirTradeTicker): ZmrQuote {
   return {
-    price: median3(num(t.last_price), num(t.bid), num(t.ask)),
+    price: median([num(t.last_price), num(t.bid), num(t.ask)]),
     volume: num(t.target_volume),
     high: num(t.high) || 0,
     low: num(t.low) || 0,
   };
 }
 
-/** Drops the last accepted quote once it is older than `config.zmrLastGoodMaxAgeMs`. */
+/** Drops the last accepted quote once it is older than
+ * `config.zmrLastGoodMaxAgeMs`; the next price then needs a cold start. */
 function expireLastGood(): void {
-  if (lastGood && Date.now() - lastGood.at > config.zmrLastGoodMaxAgeMs) lastGood = null;
+  if (lastGood && Date.now() - lastGood.at > config.zmrLastGoodMaxAgeMs) {
+    lastGood = null;
+    history = [];
+  }
+}
+
+/** The samples the anchor is taken from: those within `config.zmrAnchorWindowMs`,
+ * and always the newest `config.zmrColdStartRuns`, so a gap with no fetches
+ * (a stalled refresher) can't empty the window and let the next hops ratchet. */
+const inWindow = (now: number) => history.filter(
+  (h, i) => now - h.at <= config.zmrAnchorWindowMs || i >= history.length - config.zmrColdStartRuns,
+);
+
+/** Adds one fetch's price to the anchor window and drops what fell out of it. */
+function record(price: number, at: number): void {
+  history = inWindow(at);
+  history.push({ price, at });
 }
 
 /**
- * True when a candidate price must be held back: it is more than
- * `config.zmrMaxJumpRatio` away from the last accepted price and has not yet
- * persisted, within `config.zmrJumpConfirmRatio` of where it first appeared,
- * for `config.zmrJumpConfirmRuns` consecutive fetches.
+ * The slow reference a fresh price is judged against: the median of the
+ * prices served over the last `config.zmrAnchorWindowMs` (one per fetch), or
+ * `null` on a cold start (nothing accepted, or the last accepted price expired).
+ * Each accepted price moves it by one sample only, so a run of +49% hops can't
+ * ratchet it: the price must hold for over half the window to move it.
  */
-function holdBackJump(price: number): boolean {
-  if (!lastGood || Math.abs(price / lastGood.quote.price - 1) <= config.zmrMaxJumpRatio) {
+function anchor(now: number): number | null {
+  if (!lastGood) return null;
+  const live = inWindow(now);
+  return live.length ? median(live.map((h) => h.price)) : lastGood.quote.price;
+}
+
+/**
+ * True when a fresh price can be served now. A price within
+ * `config.zmrMaxJumpRatio` of the anchor is. Any other price (or any price on
+ * a cold start) must first persist, each fetch within `config.zmrJumpConfirmRatio`
+ * of the run's first price, for `config.zmrJumpConfirmRuns` consecutive fetches
+ * (`config.zmrColdStartRuns` on a cold start). A confirmed run becomes the
+ * new anchor window.
+ */
+function accept(price: number, now: number): boolean {
+  const ref = anchor(now);
+  if (ref !== null && Math.abs(price / ref - 1) <= config.zmrMaxJumpRatio) {
     pending = null;
-    return false;
+    record(price, now);
+    return true;
   }
-  if (pending && Math.abs(price / pending.price - 1) <= config.zmrJumpConfirmRatio) {
-    pending.runs += 1;
+  if (pending && Math.abs(price / pending.first - 1) <= config.zmrJumpConfirmRatio) {
+    pending.seen.push({ price, at: now });
   } else {
-    pending = { price, runs: 1 };
+    pending = { first: price, seen: [{ price, at: now }] };
   }
-  if (pending.runs >= config.zmrJumpConfirmRuns) {
-    pending = null;
+  const need = ref === null ? config.zmrColdStartRuns : config.zmrJumpConfirmRuns;
+  if (pending.seen.length < need) {
+    log.error(`NoirTrade ${ZMR_PAIR} not used yet: ${price} vs anchor ${ref ?? 'none (cold start)'}`
+      + ` (${pending.seen.length}/${need})`);
     return false;
   }
+  history = pending.seen;
+  pending = null;
   return true;
 }
 
 /**
  * The ZMR/USDT quote to serve this cycle: a fresh one when NoirTrade gives a
- * usable ticker, otherwise the last accepted one while it is younger than
- * `config.zmrLastGoodMaxAgeMs`, otherwise `null`. A fresh price that jumps
- * too far from the last accepted one is held back (see `holdBackJump`) and
- * the last accepted one is served meanwhile. Never throws.
+ * usable ticker that passes the anchor check (see `accept`), otherwise the
+ * last accepted one while it is younger than `config.zmrLastGoodMaxAgeMs`,
+ * otherwise `null`. Never throws.
  */
 export async function getZmrQuote(): Promise<ZmrQuote | null> {
   expireLastGood();
@@ -154,15 +198,17 @@ export async function getZmrQuote(): Promise<ZmrQuote | null> {
       lastSeen = e;
       freshLastRun = false;
       pending = null;
+      if (lastGood) record(lastGood.quote.price, Date.now());
       log.error('NoirTrade error');
       log.error(e);
     }
     return lastGood?.quote ?? null;
   }
-  // The refreshers of one cycle share one cached response: judge it once.
+  // A cycle reusing the cached response is not a new fetch: judge it once.
   if (tickers === lastSeen) return lastGood?.quote ?? null;
   lastSeen = tickers;
   freshLastRun = false;
+  const now = Date.now();
   try {
     const t = (tickers as unknown[]).find(
       (x): x is NoirTradeTicker => x !== null && typeof x === 'object' && (x as NoirTradeTicker).ticker_id === ZMR_PAIR,
@@ -173,11 +219,8 @@ export async function getZmrQuote(): Promise<ZmrQuote | null> {
       log.error(`NoirTrade ${ZMR_PAIR} not used: ${reason}`);
     } else {
       const quote = toQuote(t);
-      if (holdBackJump(quote.price)) {
-        log.error(`NoirTrade ${ZMR_PAIR} not used yet: ${quote.price} is too far from ${lastGood?.quote.price}`
-          + ` (${pending?.runs}/${config.zmrJumpConfirmRuns})`);
-      } else {
-        lastGood = { at: Date.now(), quote };
+      if (accept(quote.price, now)) {
+        lastGood = { at: now, quote };
         freshLastRun = true;
       }
     }
@@ -186,13 +229,15 @@ export async function getZmrQuote(): Promise<ZmrQuote | null> {
     log.error('NoirTrade error');
     log.error(e);
   }
+  // Nothing fresh: the price still served holds the anchor where it is.
+  if (!freshLastRun && lastGood) record(lastGood.quote.price, now);
   return lastGood?.quote ?? null;
 }
 
 /**
  * True when the last NoirTrade fetch priced nothing fresh (outage, junk,
- * stale or held-back ticker), so callers can raise `errors.noirtrade` even
- * while a last-known-good price is still being served.
+ * stale or held-back ticker, cold start), so callers can raise
+ * `errors.noirtrade` even while a last-known-good price is still being served.
  */
 export function isZmrDegraded(): boolean {
   return !freshLastRun;

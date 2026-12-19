@@ -10,7 +10,7 @@ import { getBstockHistory as getBstockHistoryData } from './bstocks';
 import { getPriceHistory as getPriceHistoryData, parsePriceHistoryParams, PriceHistoryError } from './priceHistory';
 import * as blockbookMirror from './blockbookMirror';
 import { checkContracts, foundContracts } from './newContracts';
-import { hasZmrQuote, ZMR_ID, ZMR_SYMBOL } from './zecnero';
+import { getZmrQuote, hasZmrQuote, ZMR_ID, ZMR_SYMBOL } from './zecnero';
 import {
   PricesResponse, FoundContractStore, MarketsData, RatesData, ContractWithType,
 } from '../types';
@@ -241,9 +241,12 @@ export async function dataRefresher(): Promise<void> {
 export async function serviceRefresher(): Promise<void> {
   try {
     log.info('Refreshing Markets and Rates');
-    const ratesFetched = await zelcoreRates.getAll();
-    const marketsUSDFetched = await zelcoreMarketsUSD.getAll();
-    const ratesV2Fetched = await zelcoreRatesV2.getAll();
+    // One ZMR quote per cycle, so v1 rates, markets and v2 rates all serve the
+    // same NoirTrade ticker. getZmrQuote never throws.
+    const zmrQuote = await getZmrQuote();
+    const ratesFetched = await zelcoreRates.getAll(zmrQuote);
+    const marketsUSDFetched = await zelcoreMarketsUSD.getAll(zmrQuote);
+    const ratesV2Fetched = await zelcoreRatesV2.getAll(zmrQuote);
 
     if (ratesFetched && ratesFetched[0]?.length > 20 && ratesFetched[1]) {
       if (Object.keys(ratesFetched[1]).length > 300) {

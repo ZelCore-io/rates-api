@@ -154,6 +154,17 @@ describe('Zecnero (NoirTrade) rate', () => {
     expect(result[2].errors).not.toHaveProperty('noirtrade');
   });
 
+  it('uses a quote passed in without fetching one, and a passed null leaves ZMR out', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn().mockResolvedValue([{ symbol: 'usdt', current_price: 0.00001 }]),
+      getBtcExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+    } as never);
+    (getZmrQuote as jest.Mock).mockClear();
+    expect((await getAll(quote))[1].ZMR).toBeCloseTo(0.000006);
+    expect((await getAll(null))[1]).not.toHaveProperty('ZMR');
+    expect(getZmrQuote).not.toHaveBeenCalled();
+  });
+
   it('leaves ZMR out without a USDT rate', async () => {
     (getZmrQuote as jest.Mock).mockResolvedValueOnce(quote);
     const result = await getAll();

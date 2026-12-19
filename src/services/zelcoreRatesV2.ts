@@ -4,6 +4,7 @@ import { CoinGecko, BitPay, CryptoCompare, LiveCoinWatch } from './providers';
 import { getBstockPrices, isBstocksDegraded, getLastGoodBstockPrices } from './bstocks';
 import { getFallbackUsdPrices } from './blockbookMirror';
 import { getZmrQuote, isZmrDegraded, zmrRow } from './zecnero';
+import type { ZmrQuote } from './zecnero';
 import { buildFiatRates } from './fiatRates';
 import { PricesResponse, CryptoPrice, ICurrencyRate } from '../types';
 
@@ -43,6 +44,8 @@ export const cryptoCompareAliases: Record<string, { provider: string, id: string
  * into a unified `PricesResponse` object.
  *
  * @async
+ * @param zmrQuote - This cycle's ZMR quote from `getZmrQuote()` (serviceRefresher
+ *   reads it once per cycle); fetched here when omitted.
  * @returns {Promise<PricesResponse>} An object containing crypto prices, fiat rates, and any errors encountered.
  *
  * @example
@@ -57,7 +60,7 @@ export const cryptoCompareAliases: Record<string, { provider: string, id: string
  * fetchPrices();
  * ```
  */
-export async function getAll(): Promise<PricesResponse> {
+export async function getAll(zmrQuote?: ZmrQuote | null): Promise<PricesResponse> {
   const processed: CryptoPrice[] = [];
   const fiat: ICurrencyRate[] = [];
   const errors: Record<string, any> = {};
@@ -225,7 +228,7 @@ export async function getAll(): Promise<PricesResponse> {
   // 'coingecko', so when CoinGecko errors the carry-forward in apiServices
   // keeps it; a NoirTrade outage is covered by the last-known-good quote.
   const zmr = zmrRow(
-    await getZmrQuote(),
+    zmrQuote !== undefined ? zmrQuote : await getZmrQuote(),
     bitcoinUsd,
     processed.find((c) => c.provider === 'coingecko' && c.id === 'tether')?.rates.usd,
   );

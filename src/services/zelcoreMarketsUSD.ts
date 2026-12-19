@@ -2,6 +2,7 @@ import { coinAggregatorIDs } from './coinAggregatorIDs';
 import * as log from '../lib/log';
 import { CoinGecko, CryptoCompare, LiveCoinWatch } from './providers';
 import { getZmrQuote, isZmrDegraded, zmrMarket, ZMR_SYMBOL } from './zecnero';
+import type { ZmrQuote } from './zecnero';
 import { MarketsData, IErrorObject, CoinGeckoPrice, LiveCoinWatchMarket, CurrencyMap } from '../types';
 
 /**
@@ -11,6 +12,8 @@ import { MarketsData, IErrorObject, CoinGeckoPrice, LiveCoinWatchMarket, Currenc
  * processes it, and returns an aggregated `MarketsData` object.
  *
  * @async
+ * @param zmrQuote - This cycle's ZMR quote from `getZmrQuote()` (serviceRefresher
+ *   reads it once per cycle); fetched here when omitted.
  * @returns {Promise<MarketsData>} The aggregated market data.
  *
  * @example
@@ -19,7 +22,7 @@ import { MarketsData, IErrorObject, CoinGeckoPrice, LiveCoinWatchMarket, Currenc
  * console.log(marketData);
  * ```
  */
-export async function getAll(): Promise<MarketsData> {
+export async function getAll(zmrQuote?: ZmrQuote | null): Promise<MarketsData> {
   const markets: MarketsData = [{}, { errors: {} }];
   const cmk: CurrencyMap = {};
   const errors: IErrorObject = { errors: {} };
@@ -143,7 +146,7 @@ export async function getAll(): Promise<MarketsData> {
   cmk['USDC.E'] = cmk.USDC;
 
   // Zecnero: 24 h volume from NoirTrade's ZMR/USDT (see services/zecnero.ts).
-  const zmr = zmrMarket(await getZmrQuote(), tetherUsd);
+  const zmr = zmrMarket(zmrQuote !== undefined ? zmrQuote : await getZmrQuote(), tetherUsd);
   if (zmr) cmk[ZMR_SYMBOL] = zmr;
   if (isZmrDegraded()) errors.errors.noirtrade = true;
 

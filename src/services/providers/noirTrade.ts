@@ -31,7 +31,7 @@ const MAX_BODY_BYTES = 1024 * 1024;
  * response, or the failure, is cached for `config.noirTradeCacheMs` so the
  * three refreshers that run back to back each cycle share one request, and
  * an outage costs a cycle one `config.noirTradeTimeoutMs` timeout at most
- * (no retries).
+ * (no retries, and the timeout bounds the whole request).
  *
  * @example
  * ```typescript
@@ -76,6 +76,10 @@ export class NoirTrade {
         headers: { 'User-Agent': 'rates-api/1.0' },
         maxContentLength: MAX_BODY_BYTES,
         maxBodyLength: MAX_BODY_BYTES,
+        // axios's `timeout` is an idle timer in Node: an upstream trickling a
+        // byte every few seconds would never trip it. This bounds the whole
+        // request.
+        signal: AbortSignal.timeout(config.noirTradeTimeoutMs),
       });
       if (!Array.isArray(response.data)) {
         throw new Error('NoirTrade tickers: unexpected response');
