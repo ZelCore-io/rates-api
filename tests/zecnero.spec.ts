@@ -462,6 +462,38 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       expect(await step(at(p1 * 1.49))).toBeCloseTo(p1 * 1.49);
     });
 
+    /** The smart attacker of re-review 3 (P1): prints at 1.49x the anchor,
+     * one level per step, cancelling the bid in between. Each step must take
+     * 16 prints: after 15 the next hop is still held, after 16 it is in band. */
+    const ratchet = async (from: number, stepsToRun: number) => {
+      let level = from * 1.49;
+      for (let k = 0; k < stepsToRun; k += 1) {
+        for (let i = 1; i <= 15; i += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          expect(await step(at(level))).toBeCloseTo(level); // in band: served
+          // eslint-disable-next-line no-await-in-loop
+          await step(cancelled(level));
+        }
+        // eslint-disable-next-line no-await-in-loop
+        expect(await step(at(level * 1.49))).toBeCloseTo(level); // 15 of 30: held
+        // eslint-disable-next-line no-await-in-loop
+        expect(await step(at(level))).toBeCloseTo(level); // the 16th print
+        level *= 1.49;
+      }
+      // The next level is in band now: the anchor moved on the 16th print.
+      expect(await step(at(level))).toBeCloseTo(level);
+    };
+
+    it('from a full anchor, the 16th print at 1.49x the anchor moves it, and again 16 prints later', async () => {
+      await steps(at(0.65), 30);
+      await ratchet(0.65, 2);
+    });
+
+    it('right after a cold start, each 1.5x step also takes 16 prints (the anchor is padded)', async () => {
+      // beforeEach confirmed 0.65 from 5 cold-start fetches only.
+      await ratchet(0.65, 2);
+    });
+
     describe('an honest price coming back after a pump', () => {
       // The pump is confirmed: the anchor is 2, 3x the honest 0.65.
       beforeEach(async () => {
@@ -472,6 +504,29 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
         expect(await steps(at(0.65), config.zmrJumpConfirmRuns - 1)).toBe(2);
         expect(await step(at(0.65))).toBe(0.65);
         expect(await step(at(0.7))).toBe(0.7); // and is the anchor from then on
+      });
+
+      // Re-review 3, P8: nobody trades after the attacker stops, so the last
+      // price stays at the pump print, over 2x the honest book, and every
+      // ticker is rejected. The book mid still counts toward the honest level.
+      it('wins within 15 fetches on an honest book alone, the last price still at the pump print', async () => {
+        const honestBook = ticker({
+          last_price: '2', bid: '0.62', ask: '0.70', high: '', low: '',
+        });
+        expect(rejectReason(honestBook)).toBe('last price far from book');
+        expect(await steps(honestBook, config.zmrJumpConfirmRuns - 1)).toBe(2);
+        expect(isZmrDegraded()).toBe(true);
+        expect(await step(honestBook)).toBeCloseTo(0.66);
+        expect(isZmrDegraded()).toBe(false);
+        expect(await step(at(0.65))).toBe(0.65); // the honest level is the anchor
+      });
+
+      it('never serves a book mid at once, even within the band of the anchor', async () => {
+        const book = ticker({
+          last_price: '5', bid: '1.9', ask: '2.1', high: '', low: '',
+        });
+        expect(await step(book)).toBe(2);
+        expect(isZmrDegraded()).toBe(true);
       });
 
       it('is not held off by an attacker print every 14 fetches', async () => {
@@ -486,10 +541,10 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       });
 
       it('is held off only while the attacker fills over half the fetches, then wins within 15', async () => {
-        // Two attacker fetches (an in-band print, then a junk print far from
-        // the book) for every honest one: 10 of 29 is no majority.
+        // Two attacker fetches (an in-band print, then a junk ticker with the
+        // bid pulled, rejected) for every honest one: 10 of 29 is no majority.
         const junk = ticker({
-          last_price: '6', bid: '0.6', ask: '0.7', high: '', low: '',
+          last_price: '0.7', bid: '0.3', ask: '0.7', high: '', low: '',
         });
         for (let i = 0; i < 300; i += 1) {
           const row = [at(2), junk, at(0.65)][i % 3];

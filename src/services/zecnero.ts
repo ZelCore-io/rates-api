@@ -39,7 +39,8 @@ let freshLastRun = false;
 let history: number[] = [];
 /** One entry per recent fetch, newest last, at most
  * `2 * config.zmrJumpConfirmRuns - 1`: the price held back on that fetch
- * (cold start or a jump off the anchor), or `null` when it held nothing back
+ * (cold start, a jump off the anchor, or the book mid of a ticker whose last
+ * price is far from the book), or `null` when it held nothing back
  * (accepted, rejected or an outage). */
 let recent: (number | null)[] = [];
 /** The tickers array (or error) last evaluated, so the refreshers of one cycle,
@@ -155,11 +156,16 @@ function anchor(): number | null {
  * Fetches in between (accepted, rejected, outages, other prices) don't restart
  * the count, so a single print can't hold a level off; but no level is
  * confirmed without a majority of the recent fetches. The confirming run
- * replaces the anchor samples, so the new level is in band from then on.
+ * replaces the anchor samples, so the new level is in band from then on. On a
+ * cold start the run is padded to `config.zmrAnchorSamples` with its median,
+ * so the next move costs as much as from a full set of samples.
+ *
+ * @param direct - false for a book mid (see `bookMid`): it is always held
+ * back and only ever served through a confirmation, never at once.
  */
-function accept(price: number): boolean {
+function accept(price: number, direct = true): boolean {
   const ref = anchor();
-  if (ref !== null && Math.abs(price / ref - 1) <= config.zmrMaxJumpRatio) {
+  if (direct && ref !== null && Math.abs(price / ref - 1) <= config.zmrMaxJumpRatio) {
     note(null);
     history.push(price);
     history = history.slice(-config.zmrAnchorSamples);
@@ -175,9 +181,29 @@ function accept(price: number): boolean {
       + ` (${run.length}/${need} of the last ${2 * need - 1} fetches)`);
     return false;
   }
-  history = run;
+  history = ref === null
+    ? [...Array<number>(Math.max(0, config.zmrAnchorSamples - run.length)).fill(median(run)), ...run]
+    : run;
   recent = [];
   return true;
+}
+
+/**
+ * The book mid of a ticker rejected only because its last price is far from
+ * the book, when that book is otherwise sane (two-sided, not crossed, spread
+ * within `config.zmrMaxSpreadRatio`, enough volume: `rejectReason` checks all
+ * of that first) and the mid is within the absolute bounds; `null` otherwise.
+ *
+ * After a pump, the last trade can stay at the pump print while honest makers
+ * re-quote far below it. The mid lets that honest book alone count toward
+ * confirming its level, so the pump does not outlive the attacker until
+ * someone trades. It is never served at once (see `accept`): whoever controls
+ * the top of the book already sets the served price with bid = ask.
+ */
+function bookMid(t: NoirTradeTicker, reason: string): number | null {
+  if (reason !== 'last price far from book') return null;
+  const mid = (num(t.bid) + num(t.ask)) / 2;
+  return mid > config.zmrMinPriceUsdt && mid < config.zmrMaxPriceUsdt ? mid : null;
 }
 
 /**
@@ -211,7 +237,14 @@ export async function getZmrQuote(): Promise<ZmrQuote | null> {
       (x): x is NoirTradeTicker => x !== null && typeof x === 'object' && (x as NoirTradeTicker).ticker_id === ZMR_PAIR,
     );
     const reason = rejectReason(t);
-    if (reason || !t) {
+    const mid = reason && t ? bookMid(t, reason) : null;
+    if (mid !== null && t) {
+      log.error(`NoirTrade ${ZMR_PAIR} last price not used: ${reason}; counting the book mid ${mid}`);
+      if (accept(mid, false)) {
+        lastGood = { at: now, quote: { ...toQuote(t), price: mid } };
+        freshLastRun = true;
+      }
+    } else if (reason || !t) {
       note(null);
       log.error(`NoirTrade ${ZMR_PAIR} not used: ${reason}`);
     } else {
