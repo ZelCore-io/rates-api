@@ -107,18 +107,32 @@ API key). It is a single thin market, so treat the price as indicative.
   `config.zmrMinPriceUsdt` and `config.zmrMaxPriceUsdt` (0 and 100). These
   catch junk data and upstream bugs; whoever controls the top of the book
   passes them with their own orders and trades.
-- Anchor: each price is compared with the median of the prices served over the
-  last 30 minutes (`config.zmrAnchorWindowMs`, one sample per fetch). Within
-  `config.zmrMaxJumpRatio` (50%) of it, the price is served at once. Otherwise
-  it must repeat, each fetch within 10% of the run's first price, on
-  `config.zmrJumpConfirmRuns` (15) consecutive fetches, about 15 minutes.
+- Anchor: each price is compared with the median of the last 30 accepted
+  prices (`config.zmrAnchorSamples`). A rejected ticker, an outage or a
+  held-back price adds nothing to it. Within `config.zmrMaxJumpRatio` (50%) of
+  the anchor, the price is served at once. Otherwise it is held back until 15
+  of the last 29 fetches (`config.zmrJumpConfirmRuns`, a majority; about 15
+  minutes) held back a price within 10% of it. Fetches in between don't restart
+  the count. The confirming run then replaces the anchor's samples, so the new
+  level is served at once from then on.
   Meanwhile, or when a ticker fails, the last accepted quote is served for up
   to `config.zmrLastGoodMaxAgeMs` (24 h) and `errors.noirtrade` is set. After
   that ZMR is removed from `/rates`, `/markets` and `/v2/rates`.
 - Cold start: with nothing accepted yet (after a restart, or once the last
   accepted quote expired), the first price is served only after
-  `config.zmrColdStartRuns` (5) consistent fetches, so ZMR is absent for about
-  5 minutes after a deploy.
+  `config.zmrColdStartRuns` (5) consistent fetches of the last 9, so ZMR is
+  absent for about 5 minutes after a deploy.
+- Residual risk: someone who controls this thin book can still move the price.
+  To move the anchor by up to 1.5x they need more accepted prints at the new
+  level than the anchor holds other samples: 16 (6 right after a cold start,
+  which leaves 5 samples), and more if other traders' prices are accepted in
+  between. Exactly half moves it halfway. Making the other fetches fail (for
+  example by cancelling the bid) adds nothing to the anchor but doesn't undo
+  the prints either, so those prints can be spread over any length of time. A
+  larger jump needs a majority of fetches: 15 of the last 29 (about 15 of 29
+  minutes) at the new level. Keeping a pump up once honest prices return takes
+  the same: over half of all fetches, for as long as the pump lasts; within 15
+  fetches of the attacker stopping, the honest price is confirmed.
 - The refresher reads the quote once per cycle and hands it to v1 rates, v1
   markets and v2 rates. The tickers response, or a failure, is cached for 60 s
   (`config.noirTradeCacheMs`); one try, no retries, and a 5 s bound on the

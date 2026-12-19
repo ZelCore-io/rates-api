@@ -34,12 +34,14 @@ export interface ZmrQuote {
 
 let lastGood: { quote: ZmrQuote; at: number } | null = null;
 let freshLastRun = false;
-/** One price per fetch while a quote is served (the accepted price, or the
- * last accepted one when the fetch gave nothing usable): the anchor window. */
-let history: { price: number; at: number }[] = [];
-/** A price held back (cold start or a jump off the anchor): the first price
- * of the run and every fetch that has repeated it so far. */
-let pending: { first: number; seen: { price: number; at: number }[] } | null = null;
+/** The last `config.zmrAnchorSamples` accepted prices, oldest first. Only
+ * accepted prices: a fetch that gave nothing usable adds nothing. */
+let history: number[] = [];
+/** One entry per recent fetch, newest last, at most
+ * `2 * config.zmrJumpConfirmRuns - 1`: the price held back on that fetch
+ * (cold start or a jump off the anchor), or `null` when it held nothing back
+ * (accepted, rejected or an outage). */
+let recent: (number | null)[] = [];
 /** The tickers array (or error) last evaluated, so the refreshers of one cycle,
  * which share one cached fetch, count as one fetch for the guards. */
 let lastSeen: unknown = null;
@@ -49,7 +51,7 @@ export function _clearZmrForTests(): void {
   lastGood = null;
   freshLastRun = false;
   history = [];
-  pending = null;
+  recent = [];
   lastSeen = null;
 }
 
@@ -125,60 +127,56 @@ function expireLastGood(): void {
   }
 }
 
-/** The samples the anchor is taken from: those within `config.zmrAnchorWindowMs`,
- * and always the newest `config.zmrColdStartRuns`, so a gap with no fetches
- * (a stalled refresher) can't empty the window and let the next hops ratchet. */
-const inWindow = (now: number) => history.filter(
-  (h, i) => now - h.at <= config.zmrAnchorWindowMs || i >= history.length - config.zmrColdStartRuns,
-);
-
-/** Adds one fetch's price to the anchor window and drops what fell out of it. */
-function record(price: number, at: number): void {
-  history = inWindow(at);
-  history.push({ price, at });
+/** Notes what one fetch held back (`null`: nothing) for the confirmation count. */
+function note(held: number | null): void {
+  recent.push(held);
+  recent = recent.slice(-(2 * config.zmrJumpConfirmRuns - 1));
 }
 
 /**
- * The slow reference a fresh price is judged against: the median of the
- * prices served over the last `config.zmrAnchorWindowMs` (one per fetch), or
- * `null` on a cold start (nothing accepted, or the last accepted price expired).
- * Each accepted price moves it by one sample only, so a run of +49% hops can't
- * ratchet it: the price must hold for over half the window to move it.
+ * The slow reference a fresh price is judged against: the median of the last
+ * `config.zmrAnchorSamples` accepted prices, or `null` on a cold start
+ * (nothing accepted, or the last accepted price expired). Each accepted price
+ * is one sample, so moving the anchor takes over half the samples: a run of
+ * +49% hops can't ratchet it, and fetches that give nothing usable (rejected
+ * tickers, outages, held-back jumps) leave it where it is.
  */
-function anchor(now: number): number | null {
-  if (!lastGood) return null;
-  const live = inWindow(now);
-  return live.length ? median(live.map((h) => h.price)) : lastGood.quote.price;
+function anchor(): number | null {
+  return lastGood && history.length ? median(history) : null;
 }
 
 /**
  * True when a fresh price can be served now. A price within
- * `config.zmrMaxJumpRatio` of the anchor is. Any other price (or any price on
- * a cold start) must first persist, each fetch within `config.zmrJumpConfirmRatio`
- * of the run's first price, for `config.zmrJumpConfirmRuns` consecutive fetches
- * (`config.zmrColdStartRuns` on a cold start). A confirmed run becomes the
- * new anchor window.
+ * `config.zmrMaxJumpRatio` of the anchor is, and joins the anchor samples.
+ * Any other price (or any price on a cold start) is held back until it is
+ * confirmed: `need` of the last `2 * need - 1` fetches (a majority) held back
+ * a price within `config.zmrJumpConfirmRatio` of it, where `need` is
+ * `config.zmrJumpConfirmRuns` (`config.zmrColdStartRuns` on a cold start).
+ * Fetches in between (accepted, rejected, outages, other prices) don't restart
+ * the count, so a single print can't hold a level off; but no level is
+ * confirmed without a majority of the recent fetches. The confirming run
+ * replaces the anchor samples, so the new level is in band from then on.
  */
-function accept(price: number, now: number): boolean {
-  const ref = anchor(now);
+function accept(price: number): boolean {
+  const ref = anchor();
   if (ref !== null && Math.abs(price / ref - 1) <= config.zmrMaxJumpRatio) {
-    pending = null;
-    record(price, now);
+    note(null);
+    history.push(price);
+    history = history.slice(-config.zmrAnchorSamples);
     return true;
   }
-  if (pending && Math.abs(price / pending.first - 1) <= config.zmrJumpConfirmRatio) {
-    pending.seen.push({ price, at: now });
-  } else {
-    pending = { first: price, seen: [{ price, at: now }] };
-  }
+  note(price);
   const need = ref === null ? config.zmrColdStartRuns : config.zmrJumpConfirmRuns;
-  if (pending.seen.length < need) {
+  const run = recent.slice(-(2 * need - 1)).filter(
+    (p): p is number => p !== null && Math.abs(p / price - 1) <= config.zmrJumpConfirmRatio,
+  );
+  if (run.length < need) {
     log.error(`NoirTrade ${ZMR_PAIR} not used yet: ${price} vs anchor ${ref ?? 'none (cold start)'}`
-      + ` (${pending.seen.length}/${need})`);
+      + ` (${run.length}/${need} of the last ${2 * need - 1} fetches)`);
     return false;
   }
-  history = pending.seen;
-  pending = null;
+  history = run;
+  recent = [];
   return true;
 }
 
@@ -197,8 +195,7 @@ export async function getZmrQuote(): Promise<ZmrQuote | null> {
     if (e !== lastSeen) {
       lastSeen = e;
       freshLastRun = false;
-      pending = null;
-      if (lastGood) record(lastGood.quote.price, Date.now());
+      note(null);
       log.error('NoirTrade error');
       log.error(e);
     }
@@ -215,22 +212,20 @@ export async function getZmrQuote(): Promise<ZmrQuote | null> {
     );
     const reason = rejectReason(t);
     if (reason || !t) {
-      pending = null;
+      note(null);
       log.error(`NoirTrade ${ZMR_PAIR} not used: ${reason}`);
     } else {
       const quote = toQuote(t);
-      if (accept(quote.price, now)) {
+      if (accept(quote.price)) {
         lastGood = { at: now, quote };
         freshLastRun = true;
       }
     }
   } catch (e) {
-    pending = null;
+    note(null);
     log.error('NoirTrade error');
     log.error(e);
   }
-  // Nothing fresh: the price still served holds the anchor where it is.
-  if (!freshLastRun && lastGood) record(lastGood.quote.price, now);
   return lastGood?.quote ?? null;
 }
 

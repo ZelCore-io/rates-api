@@ -234,34 +234,42 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       expect(isZmrDegraded()).toBe(false);
     });
 
-    it('restarts on a price more than zmrJumpConfirmRatio off the first, a rejected ticker or an outage', async () => {
+    describe('needs zmrColdStartRuns of the last 2 * zmrColdStartRuns - 1 fetches', () => {
       const at = (p: string) => ticker({
         last_price: p, bid: p, ask: p, high: '', low: '',
       });
-      const fetches = async (p: string, n: number) => {
+      const fetches = async (p: string | Error, n: number) => {
+        let quote;
         for (let i = 0; i < n; i += 1) {
-          serve(at(p));
+          if (p instanceof Error) get.mockRejectedValueOnce(new Error(p.message));
+          else serve(at(p));
           // eslint-disable-next-line no-await-in-loop
-          await nextFetch();
+          quote = await nextFetch();
         }
+        return quote;
       };
-      await fetches('5', config.zmrColdStartRuns - 1);
-      serve(at('0.6')); // a new run starts here
-      expect(await nextFetch()).toBeNull();
-      await fetches('0.6', config.zmrColdStartRuns - 2);
-      serve(ticker({ last_price: '0' }));
-      expect(await nextFetch()).toBeNull();
-      await fetches('0.6', config.zmrColdStartRuns - 1);
-      get.mockRejectedValueOnce(new Error('down'));
-      expect(await nextFetch()).toBeNull();
-      await fetches('0.6', config.zmrColdStartRuns - 1);
-      expect(hasZmrQuote()).toBe(false);
-      serve(at('0.6'));
-      expect((await nextFetch())?.price).toBe(0.6);
+
+      it('counts only prices within zmrJumpConfirmRatio; other fetches in between do not restart it', async () => {
+        expect(await fetches('5', config.zmrColdStartRuns - 1)).toBeNull();
+        expect(await fetches('0.6', config.zmrColdStartRuns - 1)).toBeNull(); // 4 and 4
+        serve(ticker({ last_price: '0' }));
+        expect(await nextFetch()).toBeNull();
+        expect(await fetches(new Error('down'), 1)).toBeNull();
+        expect(hasZmrQuote()).toBe(false);
+        // 5 of the last 9 fetches at 0.6: 5,5,0.6,0.6,0.6,0.6,rejected,outage,0.6
+        expect((await fetches('0.6', 1))?.price).toBe(0.6);
+      });
+
+      it('lets fetches older than the last 2 * zmrColdStartRuns - 1 drop out', async () => {
+        expect(await fetches('0.6', config.zmrColdStartRuns - 1)).toBeNull();
+        expect(await fetches(new Error('down'), config.zmrColdStartRuns)).toBeNull();
+        expect(await fetches('0.6', config.zmrColdStartRuns - 1)).toBeNull();
+        expect((await fetches('0.6', 1))?.price).toBe(0.6);
+      });
     });
   });
 
-  describe('jump guard against the 30-minute anchor', () => {
+  describe('jump guard against the anchor (median of the last zmrAnchorSamples accepted prices)', () => {
     const at = (p: number) => ticker({
       last_price: String(p), bid: String(p), ask: String(p), high: '', low: '',
     });
@@ -290,8 +298,14 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       expect(await steps(at(0.65), config.zmrColdStartRuns)).toBe(0.65);
     });
 
-    it('config: 30-minute anchor, ±50%, 15 confirming fetches within ±10%', () => {
-      expect(config.zmrAnchorWindowMs).toBe(30 * 60 * 1000);
+    /** A ticker an attacker leaves behind after one print at `p`: the bid
+     * is cancelled, so the spread is too wide and the fetch is rejected. */
+    const cancelled = (p: number) => ticker({
+      last_price: String(p), bid: String(p / 2), ask: String(p), high: '', low: '',
+    });
+
+    it('config: 30 accepted samples, ±50%, 15 of the last 29 fetches within ±10%', () => {
+      expect(config.zmrAnchorSamples).toBe(30);
       expect(config.zmrMaxJumpRatio).toBe(0.5);
       expect(config.zmrJumpConfirmRatio).toBe(0.1);
       expect(config.zmrJumpConfirmRuns).toBe(15);
@@ -316,7 +330,7 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       expect(served.slice(1).every((s) => s === served[0])).toBe(true); // the rest are held
     });
 
-    it('five +49% hops from a full window do not reach 2x either', async () => {
+    it('five +49% hops from a full set of samples do not reach 2x either', async () => {
       await steps(at(0.65), 30);
       let p = 0.65;
       let top = 0;
@@ -348,9 +362,14 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       }
       expect(await step(at(2.1))).toBe(2.1);
       expect(isZmrDegraded()).toBe(false);
-      // The confirming run is the new anchor: the new level is in band.
-      expect(await step(at(2.05))).toBe(2.05);
-      expect(await step(at(0.65))).toBe(2.05); // and a fall back is a jump now
+      // The confirming run is the new anchor: the new level is in band at
+      // once, fetch after fetch, with no second confirmation.
+      for (const p of [2.05, 2.2, 1.9, 2.3, 2]) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await step(at(p))).toBe(p);
+        expect(isZmrDegraded()).toBe(false);
+      }
+      expect(await step(at(0.65))).toBe(2); // and a fall back is a jump now
     });
 
     it('restarts the count when the jump does not hold within zmrJumpConfirmRatio', async () => {
@@ -360,20 +379,20 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       expect(await step(at(3))).toBe(3);
     });
 
-    it('restarts the count after a rejected ticker or an outage', async () => {
+    it('does not restart the count on a rejected ticker, an outage or an in-band price', async () => {
       await steps(at(2), config.zmrJumpConfirmRuns - 1);
       expect(await step(new Error('down'))).toBe(0.65);
-      expect(await step(at(2))).toBe(0.65);
-      await steps(at(2), config.zmrJumpConfirmRuns - 3);
       expect(await step(ticker({ last_price: '0' }))).toBe(0.65);
-      expect(await steps(at(2), config.zmrJumpConfirmRuns - 1)).toBe(0.65);
-      expect(await step(at(2))).toBe(2);
+      expect(await step(at(0.7))).toBe(0.7);
+      expect(await step(at(2))).toBe(2); // 15 of the last 18 fetches
     });
 
-    it('an in-band price resets a pending jump', async () => {
-      await steps(at(2), config.zmrJumpConfirmRuns - 1);
-      expect(await step(at(0.7))).toBe(0.7);
-      expect(await step(at(2))).toBe(0.7);
+    it('never confirms a level that holds under half of the last 29 fetches', async () => {
+      // One fetch in three at 2, the rest rejected: at most 10 of any 29.
+      for (let i = 0; i < 90; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await step(i % 3 ? cancelled(2) : at(2))).toBe(0.65);
+      }
     });
 
     it('counts a cycle\'s shared fetch once, not once per refresher', async () => {
@@ -383,7 +402,7 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       expect(await step(at(2))).toBe(2);
     });
 
-    it('keeps the anchor through a long outage: the price still served fills the window', async () => {
+    it('keeps the anchor through a long outage: an outage adds no samples', async () => {
       await steps(new Error('down'), 45);
       expect(await step(at(0.65 * 1.49))).toBeCloseTo(0.65 * 1.49);
       expect(await step(at(0.65 * 1.49 * 1.49))).toBeCloseTo(0.65 * 1.49);
@@ -395,12 +414,97 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       expect(await step(at(0.65 * 1.49 * 1.49))).toBeCloseTo(0.65 * 1.49);
     });
 
-    it('moves the anchor only once a price has held for over half the window', async () => {
-      await steps(at(0.65), 30); // a full window at 0.65
+    it('moves the anchor only once a price is over half the accepted samples', async () => {
+      await steps(at(0.65), 30); // 30 samples at 0.65
       expect(await steps(at(0.95), 15)).toBe(0.95);
       expect(await step(at(1.5))).toBe(0.95); // median still 0.65: held
       expect(await steps(at(0.95), 1)).toBe(0.95); // 16 of 30 at 0.95
       expect(await step(at(1.4))).toBe(1.4);
+    });
+
+    // Re-review 2, I1-r2: rejected fetches used to add the served (pumped)
+    // price to the anchor, so one accepted print per step ratcheted it.
+    it('a +49% print, 20 rejected tickers, then a second +49% hop: the hop is held', async () => {
+      const p1 = 0.65 * 1.49;
+      expect(await step(at(p1))).toBeCloseTo(p1);
+      expect(await steps(cancelled(p1), 20)).toBeCloseTo(p1);
+      expect(await step(at(p1 * 1.49))).toBeCloseTo(p1);
+      expect(isZmrDegraded()).toBe(true);
+    });
+
+    it('the re-review probe (one in-band print, then cancel, repeated) stays at 1.49x after 600 minutes', async () => {
+      await steps(at(0.65), 30); // a full set of samples at 0.65
+      let served = 0.65;
+      let top = 0;
+      for (let minute = 0; minute < 600; minute += 1) {
+        // Every 17 minutes, one print at 1.49x the price served; the bid is
+        // cancelled straight after, so every other fetch is rejected.
+        const row = minute % 17 ? cancelled(served) : at(served * 1.49);
+        // eslint-disable-next-line no-await-in-loop
+        served = (await step(row)) as number;
+        top = Math.max(top, served);
+      }
+      expect(served).toBeCloseTo(0.65 * 1.49);
+      expect(top).toBeCloseTo(0.65 * 1.49);
+    });
+
+    it('with every other fetch rejected, takes 16 accepted prints at +49% to move the anchor', async () => {
+      await steps(at(0.65), 30);
+      const p1 = 0.65 * 1.49;
+      for (let i = 0; i < 15; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await step(at(p1));
+        // eslint-disable-next-line no-await-in-loop
+        await steps(cancelled(p1), 5);
+      }
+      expect(await step(at(p1 * 1.49))).toBeCloseTo(p1); // 15 of 30: held
+      expect(await step(at(p1))).toBeCloseTo(p1); // the 16th print
+      expect(await step(at(p1 * 1.49))).toBeCloseTo(p1 * 1.49);
+    });
+
+    describe('an honest price coming back after a pump', () => {
+      // The pump is confirmed: the anchor is 2, 3x the honest 0.65.
+      beforeEach(async () => {
+        expect(await steps(at(2), config.zmrJumpConfirmRuns)).toBe(2);
+      });
+
+      it('wins within 15 fetches when nothing interferes', async () => {
+        expect(await steps(at(0.65), config.zmrJumpConfirmRuns - 1)).toBe(2);
+        expect(await step(at(0.65))).toBe(0.65);
+        expect(await step(at(0.7))).toBe(0.7); // and is the anchor from then on
+      });
+
+      it('is not held off by an attacker print every 14 fetches', async () => {
+        // With a reset on every in-band print, one print per 14 fetches would
+        // keep the pump forever. Counting 15 of the last 29 ends it.
+        let served = 2;
+        for (let i = 1; i <= 2 * config.zmrJumpConfirmRuns - 1 && served !== 0.65; i += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          served = (await step(i % 14 ? at(0.65) : at(2))) as number;
+        }
+        expect(served).toBe(0.65);
+      });
+
+      it('is held off only while the attacker fills over half the fetches, then wins within 15', async () => {
+        // Two attacker fetches (an in-band print, then a junk print far from
+        // the book) for every honest one: 10 of 29 is no majority.
+        const junk = ticker({
+          last_price: '6', bid: '0.6', ask: '0.7', high: '', low: '',
+        });
+        for (let i = 0; i < 300; i += 1) {
+          const row = [at(2), junk, at(0.65)][i % 3];
+          // eslint-disable-next-line no-await-in-loop
+          expect(await step(row)).toBe(2);
+        }
+        let n = 0;
+        let served;
+        do {
+          n += 1;
+          // eslint-disable-next-line no-await-in-loop
+          served = await step(at(0.65));
+        } while (served !== 0.65 && n < 100);
+        expect(n).toBeLessThanOrEqual(config.zmrJumpConfirmRuns);
+      });
     });
   });
 

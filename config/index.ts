@@ -169,18 +169,20 @@ export const config = {
   // Absolute sanity bounds: the price must be > min and < max.
   zmrMinPriceUsdt: 0,
   zmrMaxPriceUsdt: 100,
-  // Anchor: the median of the prices served over this window, one per fetch
-  // (a fetch that gave nothing usable counts the price still served).
-  zmrAnchorWindowMs: 30 * 60 * 1000,
+  // Anchor: the median of the last this-many accepted prices. A fetch that
+  // gave nothing usable (rejected ticker, outage, held-back jump) adds nothing.
+  zmrAnchorSamples: 30,
   // A price more than this ratio away from the anchor is held back (the last
-  // accepted one is served) until it persists, each fetch within
-  // zmrJumpConfirmRatio of the run's first price, for zmrJumpConfirmRuns
-  // consecutive fetches (~15 min at one fetch a minute).
+  // accepted one is served) until zmrJumpConfirmRuns of the last
+  // 2 * zmrJumpConfirmRuns - 1 fetches (15 of 29, ~15 min at one fetch a
+  // minute) held back a price within zmrJumpConfirmRatio of it. The
+  // confirming run then replaces the anchor samples.
   zmrMaxJumpRatio: 0.5,
   zmrJumpConfirmRatio: 0.1,
   zmrJumpConfirmRuns: 15,
   // With nothing accepted yet (after a start, or once the last accepted price
-  // expired), this many consistent fetches before the first price is served.
+  // expired), this many consistent fetches (of the last 2 * zmrColdStartRuns - 1)
+  // before the first price is served.
   zmrColdStartRuns: 5,
 };
 
