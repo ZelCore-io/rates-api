@@ -49,19 +49,21 @@ const num = (v: unknown): number => {
  * Why a ticker can't be used as a fresh price, or `null` when it can.
  *
  * - no finite, positive last price (unlisted, halted, junk);
- * - no volume in 24 h: the last price is old and the ticker has no
- *   timestamp to say how old, so it is treated as stale;
- * - a last price more than 2x away from the live book (one junk print on a
- *   thin market); checked only when both sides of the book are quoted.
+ * - under `config.zmrMinVolumeUsdt` traded in 24 h: the last price is old
+ *   (the ticker has no timestamp to say how old) or one dust trade could
+ *   set it;
+ * - an empty side of the book: nothing to check the last price against;
+ * - a last price more than 2x away from the bid/ask (a junk print).
  */
 export function rejectReason(t: NoirTradeTicker | undefined): string | null {
   if (!t) return 'missing';
   const last = num(t.last_price);
   if (!(last > 0)) return 'no last price';
-  if (!(num(t.target_volume) > 0)) return 'no trades in 24h';
+  if (!(num(t.target_volume) >= config.zmrMinVolumeUsdt)) return 'too little volume in 24h';
   const bid = num(t.bid);
   const ask = num(t.ask);
-  if (bid > 0 && ask > 0 && (last < bid / 2 || last > ask * 2)) return 'last price far from book';
+  if (!(bid > 0) || !(ask > 0)) return 'one-sided book';
+  if (last < bid / 2 || last > ask * 2) return 'last price far from book';
   return null;
 }
 

@@ -58,14 +58,14 @@ describe('zecnero (NoirTrade ZMR/USDT)', () => {
       ['missing', undefined],
       ['no last price', ticker({ last_price: '0' })],
       ['no last price', ticker({ last_price: 'abc' })],
-      ['no trades in 24h', ticker({ target_volume: '0' })],
+      ['too little volume in 24h', ticker({ target_volume: '0' })],
+      ['too little volume in 24h', ticker({ target_volume: '24.99' })],
+      ['one-sided book', ticker({ ask: '0' })],
+      ['one-sided book', ticker({ bid: '0' })],
       ['last price far from book', ticker({ last_price: '5' })],
       ['last price far from book', ticker({ last_price: '0.1' })],
     ])('rejects: %s', (reason, t) => {
       expect(rejectReason(t)).toBe(reason);
-    });
-    it('skips the book check when one side is empty', () => {
-      expect(rejectReason(ticker({ ask: '0', last_price: '5' }))).toBeNull();
     });
   });
 

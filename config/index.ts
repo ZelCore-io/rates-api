@@ -152,6 +152,9 @@ export const config = {
   // giving a usable one (outage, junk print, no trade in 24 h). A thin new
   // market can go quiet for a day, so this spans a weekend, not a week.
   zmrLastGoodMaxAgeMs: 3 * 24 * 60 * 60 * 1000,
+  // A fresh ZMR price needs at least this much USDT traded in 24 h, so a
+  // single dust trade on the thin book can't set it.
+  zmrMinVolumeUsdt: 25,
 };
 
 export default config;

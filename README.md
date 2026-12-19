@@ -97,8 +97,9 @@ API key). It is a single thin market, so treat the price as indicative.
   the ticker has no 24h change, so `change24h` is 0.
 - v1 `/rates`: `ZMR` in BTC (last price x the `USDT` BTC rate); v1 markets:
   `ZMR` with its 24h volume.
-- A ticker is used only with a positive last price, some 24h volume, and a
-  last price within 2x of the bid/ask. Otherwise the last accepted quote is
+- A ticker is used only with a positive last price, at least
+  `config.zmrMinVolumeUsdt` (25 USDT) traded in 24h, both sides of the book
+  quoted, and a last price within 2x of the bid/ask. Otherwise the last accepted quote is
   served for up to `config.zmrLastGoodMaxAgeMs` (3 days) and
   `errors.noirtrade` is set.
 
