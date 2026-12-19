@@ -1,6 +1,7 @@
 import { coinAggregatorIDs } from './coinAggregatorIDs';
 import * as log from '../lib/log';
 import { CoinGecko, CryptoCompare, LiveCoinWatch } from './providers';
+import { getZmrQuote, isZmrDegraded, zmrMarket, ZMR_SYMBOL } from './zecnero';
 import { MarketsData, IErrorObject, CoinGeckoPrice, LiveCoinWatchMarket, CurrencyMap } from '../types';
 
 /**
@@ -136,6 +137,11 @@ export async function getAll(): Promise<MarketsData> {
     change: cmk.KDA ? cmk.KDA.change : 0,
   };
   cmk['USDC.E'] = cmk.USDC;
+
+  // Zecnero: 24 h volume from NoirTrade's ZMR/USDT (see services/zecnero.ts).
+  const zmr = zmrMarket(await getZmrQuote());
+  if (zmr) cmk[ZMR_SYMBOL] = zmr;
+  if (isZmrDegraded()) errors.errors.noirtrade = true;
 
   markets[0] = cmk;
   markets[1] = errors;

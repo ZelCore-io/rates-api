@@ -1,6 +1,12 @@
 // Explicit factories rather than automocks, matching zelcoreRatesV2.spec.ts:
 // loading the real provider modules builds an AxiosWrapper at import time,
 // which these tests don't need.
+// NoirTrade (ZMR) is covered by tests/zecnero.spec.ts; keep it off the network here.
+jest.mock('../src/services/zecnero', () => ({
+  ...jest.requireActual('../src/services/zecnero'),
+  getZmrQuote: jest.fn(async () => null),
+  isZmrDegraded: jest.fn(() => false),
+}));
 jest.mock('../src/services/providers', () => ({
   __esModule: true,
   CoinGecko: { getInstance: jest.fn() },

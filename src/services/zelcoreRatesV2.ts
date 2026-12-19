@@ -3,6 +3,7 @@ import * as log from '../lib/log';
 import { CoinGecko, BitPay, CryptoCompare, LiveCoinWatch } from './providers';
 import { getBstockPrices, isBstocksDegraded, getLastGoodBstockPrices } from './bstocks';
 import { getFallbackUsdPrices } from './blockbookMirror';
+import { getZmrQuote, isZmrDegraded, zmrRow } from './zecnero';
 import { buildFiatRates } from './fiatRates';
 import { PricesResponse, CryptoPrice, ICurrencyRate } from '../types';
 
@@ -218,6 +219,18 @@ export async function getAll(): Promise<PricesResponse> {
     const row = processed.find((c) => c.provider === source.provider && c.id === source.id);
     if (row) processed.push({ ...row, id, provider: 'cryptocompare' });
   });
+
+  // Zecnero from NoirTrade's ZMR/USDT, crossed through CoinGecko's Bitcoin
+  // and Tether prices (see services/zecnero.ts). The row is provider
+  // 'coingecko', so when CoinGecko errors the carry-forward in apiServices
+  // keeps it; a NoirTrade outage is covered by the last-known-good quote.
+  const zmr = zmrRow(
+    await getZmrQuote(),
+    bitcoinUsd,
+    processed.find((c) => c.provider === 'coingecko' && c.id === 'tether')?.rates.usd,
+  );
+  if (zmr) processed.push(zmr);
+  if (isZmrDegraded()) errors.noirtrade = true;
 
   // Fetch bStock prices from Binance. Bounded to 10s so a hung/slow Binance
   // outage cannot stall the refresh of every other provider behind it.

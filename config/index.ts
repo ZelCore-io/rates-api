@@ -142,6 +142,16 @@ export const config = {
     } as Record<string, { coinpaprikaId: string; since: string }>,
   },
   coinPaprikaUrl: 'https://api.coinpaprika.com/v1/',
+  // Zecnero (ZMR) is on no aggregator yet; its only market we price from is
+  // NoirTrade's ZMR/USDT (public tickers, no key). See services/zecnero.ts.
+  noirTradeUrl: 'https://noirtrade.com/api/v1/',
+  // The three refreshers (v1 rates, v1 markets, v2 rates) run back to back
+  // every 30 s; one tickers response serves all three.
+  noirTradeCacheMs: 20 * 1000,
+  // How long the last accepted ZMR price is served after NoirTrade stops
+  // giving a usable one (outage, junk print, no trade in 24 h). A thin new
+  // market can go quiet for a day, so this spans a weekend, not a week.
+  zmrLastGoodMaxAgeMs: 3 * 24 * 60 * 60 * 1000,
 };
 
 export default config;
