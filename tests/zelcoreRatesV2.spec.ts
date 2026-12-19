@@ -3,6 +3,12 @@
 // AxiosWrapper/axios instance at import time, which is unrelated overhead
 // these tests don't need and which was observed to leave the test process
 // hanging past its normal exit.
+// NoirTrade (ZMR) is covered by tests/zecnero.spec.ts; keep it off the network here.
+jest.mock('../src/services/zecnero', () => ({
+  ...jest.requireActual('../src/services/zecnero'),
+  getZmrQuote: jest.fn(async () => null),
+  isZmrDegraded: jest.fn(() => false),
+}));
 jest.mock('../src/services/providers', () => ({
   __esModule: true,
   CoinGecko: { getInstance: jest.fn() },
@@ -26,6 +32,8 @@ import { CoinGecko, BitPay, CryptoCompare, LiveCoinWatch } from '../src/services
 import { getBstockPrices, isBstocksDegraded } from '../src/services/bstocks';
 // eslint-disable-next-line import/first
 import { getAll } from '../src/services/zelcoreRatesV2';
+// eslint-disable-next-line import/first
+import { getZmrQuote, isZmrDegraded } from '../src/services/zecnero';
 // eslint-disable-next-line import/first
 import { getFallbackUsdPrices } from '../src/services/blockbookMirror';
 // eslint-disable-next-line import/first
@@ -292,5 +300,37 @@ describe('fiat rates', () => {
 
     expect(result.fiat).toEqual(BP);
     expect(result.errors?.coingeckoFiat).toBe(true);
+  });
+});
+
+describe('Zecnero (NoirTrade) row', () => {
+  const cgRow = (id: string, price: number) => ({ id, current_price: price });
+
+  it('prices coingecko-zecnero through CoinGecko Bitcoin and Tether', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn(async (_ids: string[], vs?: string) => (vs === 'usd'
+        ? [cgRow('bitcoin', 100_000), cgRow('tether', 1)]
+        : [cgRow('bitcoin', 1), cgRow('tether', 0.00001)])),
+      getBtcExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+    } as never);
+    mockedGetBstockPrices.mockResolvedValue([]);
+    mockedIsBstocksDegraded.mockReturnValue(false);
+    (getZmrQuote as jest.Mock).mockResolvedValueOnce({
+      price: 0.6, volume: 2736, high: 0.81, low: 0.31,
+    });
+
+    const result = await getAll();
+    const row = result.crypto.find((c) => c.provider === 'coingecko' && c.id === 'zecnero');
+    expect(row?.rates.usd).toBeCloseTo(0.6);
+    expect(row?.rates.btc).toBeCloseTo(0.000006);
+    expect(result.errors?.noirtrade).toBeUndefined();
+  });
+
+  it('flags errors.noirtrade when NoirTrade priced nothing fresh', async () => {
+    mockedGetBstockPrices.mockResolvedValue([]);
+    mockedIsBstocksDegraded.mockReturnValue(false);
+    (isZmrDegraded as jest.Mock).mockReturnValueOnce(true);
+    const result = await getAll();
+    expect(result.errors?.noirtrade).toBe(true);
   });
 });

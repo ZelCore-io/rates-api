@@ -142,6 +142,48 @@ export const config = {
     } as Record<string, { coinpaprikaId: string; since: string }>,
   },
   coinPaprikaUrl: 'https://api.coinpaprika.com/v1/',
+  // Zecnero (ZMR) is on no aggregator yet; its only market we price from is
+  // NoirTrade's ZMR/USDT (public tickers, no key). See services/zecnero.ts.
+  noirTradeUrl: 'https://noirtrade.com/api/v1/',
+  // serviceRefresher reads the ZMR quote once at the start of each cycle (about
+  // 30 s plus fetch time) and hands it to v1 rates, v1 markets and v2 rates,
+  // so all three price ZMR from the same ticker. Tickers are fetched at most
+  // this often; a cycle that reuses the cached response is not a new fetch.
+  noirTradeCacheMs: 60 * 1000,
+  // One try, no retries, and a total bound on the request (not just an idle
+  // timer): an outage or a trickling upstream costs a cycle at most this long.
+  noirTradeTimeoutMs: 5 * 1000,
+  // How long the last accepted ZMR price is served after NoirTrade stops
+  // giving a usable one (outage, junk print, no trade in 24 h). A thin new
+  // market can go quiet for a while, but a stale price must not outlive a day.
+  zmrLastGoodMaxAgeMs: 24 * 60 * 60 * 1000,
+  // Guards for ZMR's single thin market (see rejectReason in
+  // services/zecnero.ts). Prices are in USDT, taken as ~USD.
+  // These catch junk data and upstream bugs, not a determined manipulator,
+  // whose own orders and trades pass them; the anchor below slows that.
+  // At least this much USDT traded in 24 h, so a dead market's old last
+  // price is not served.
+  zmrMinVolumeUsdt: 250,
+  // Widest accepted spread, as (ask - bid) / mid.
+  zmrMaxSpreadRatio: 0.3,
+  // Absolute sanity bounds: the price must be > min and < max.
+  zmrMinPriceUsdt: 0,
+  zmrMaxPriceUsdt: 100,
+  // Anchor: the median of the last this-many accepted prices. A fetch that
+  // gave nothing usable (rejected ticker, outage, held-back jump) adds nothing.
+  zmrAnchorSamples: 30,
+  // A price more than this ratio away from the anchor is held back (the last
+  // accepted one is served) until zmrJumpConfirmRuns of the last
+  // 2 * zmrJumpConfirmRuns - 1 fetches (15 of 29, ~15 min at one fetch a
+  // minute) held back a price within zmrJumpConfirmRatio of it. The
+  // confirming run then replaces the anchor samples.
+  zmrMaxJumpRatio: 0.5,
+  zmrJumpConfirmRatio: 0.1,
+  zmrJumpConfirmRuns: 15,
+  // With nothing accepted yet (after a start, or once the last accepted price
+  // expired), this many consistent fetches (of the last 2 * zmrColdStartRuns - 1)
+  // before the first price is served.
+  zmrColdStartRuns: 5,
 };
 
 export default config;

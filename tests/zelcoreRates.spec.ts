@@ -1,6 +1,12 @@
 // Explicit factories rather than automocks, matching zelcoreRatesV2.spec.ts:
 // loading the real provider modules builds an AxiosWrapper at import time,
 // which these tests don't need.
+// NoirTrade (ZMR) is covered by tests/zecnero.spec.ts; keep it off the network here.
+jest.mock('../src/services/zecnero', () => ({
+  ...jest.requireActual('../src/services/zecnero'),
+  getZmrQuote: jest.fn(async () => null),
+  isZmrDegraded: jest.fn(() => false),
+}));
 jest.mock('../src/services/providers', () => ({
   __esModule: true,
   CoinGecko: { getInstance: jest.fn() },
@@ -15,6 +21,8 @@ import {
 } from '../src/services/providers';
 // eslint-disable-next-line import/first
 import { getAll } from '../src/services/zelcoreRates';
+// eslint-disable-next-line import/first
+import { getZmrQuote, isZmrDegraded } from '../src/services/zecnero';
 
 const MockedCoinGecko = CoinGecko as jest.Mocked<typeof CoinGecko>;
 const MockedBitPay = BitPay as jest.Mocked<typeof BitPay>;
@@ -125,5 +133,48 @@ describe('fiat rates', () => {
 
     expect(result[0]).toEqual(BP);
     expect(result[2].errors.coingeckoFiat).toBe(true);
+  });
+});
+
+describe('Zecnero (NoirTrade) rate', () => {
+  const quote = {
+    price: 0.6, volume: 2736, high: 0.81, low: 0.31,
+  };
+
+  it('serves ZMR as its USDT price times the USDT rate in BTC', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn().mockResolvedValue([{ symbol: 'usdt', current_price: 0.00001 }]),
+      getBtcExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+    } as never);
+    (getZmrQuote as jest.Mock).mockResolvedValueOnce(quote);
+
+    const result = await getAll();
+
+    expect(result[1].ZMR).toBeCloseTo(0.000006);
+    expect(result[2].errors).not.toHaveProperty('noirtrade');
+  });
+
+  it('uses a quote passed in without fetching one, and a passed null leaves ZMR out', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn().mockResolvedValue([{ symbol: 'usdt', current_price: 0.00001 }]),
+      getBtcExchangeRates: jest.fn().mockRejectedValue(new Error('down')),
+    } as never);
+    (getZmrQuote as jest.Mock).mockClear();
+    expect((await getAll(quote))[1].ZMR).toBeCloseTo(0.000006);
+    expect((await getAll(null))[1]).not.toHaveProperty('ZMR');
+    expect(getZmrQuote).not.toHaveBeenCalled();
+  });
+
+  it('leaves ZMR out without a USDT rate', async () => {
+    (getZmrQuote as jest.Mock).mockResolvedValueOnce(quote);
+    const result = await getAll();
+    expect(result[1]).not.toHaveProperty('ZMR');
+  });
+
+  it('leaves ZMR out without a quote and flags errors.noirtrade when degraded', async () => {
+    (isZmrDegraded as jest.Mock).mockReturnValueOnce(true);
+    const result = await getAll();
+    expect(result[1]).not.toHaveProperty('ZMR');
+    expect(result[2].errors.noirtrade).toBe(true);
   });
 });

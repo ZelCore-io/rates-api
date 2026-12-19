@@ -10,6 +10,7 @@ import { getBstockHistory as getBstockHistoryData } from './bstocks';
 import { getPriceHistory as getPriceHistoryData, parsePriceHistoryParams, PriceHistoryError } from './priceHistory';
 import * as blockbookMirror from './blockbookMirror';
 import { checkContracts, foundContracts } from './newContracts';
+import { getZmrQuote, hasZmrQuote, ZMR_ID, ZMR_SYMBOL } from './zecnero';
 import {
   PricesResponse, FoundContractStore, MarketsData, RatesData, ContractWithType,
 } from '../types';
@@ -240,9 +241,12 @@ export async function dataRefresher(): Promise<void> {
 export async function serviceRefresher(): Promise<void> {
   try {
     log.info('Refreshing Markets and Rates');
-    const ratesFetched = await zelcoreRates.getAll();
-    const marketsUSDFetched = await zelcoreMarketsUSD.getAll();
-    const ratesV2Fetched = await zelcoreRatesV2.getAll();
+    // One ZMR quote per cycle, so v1 rates, markets and v2 rates all serve the
+    // same NoirTrade ticker. getZmrQuote never throws.
+    const zmrQuote = await getZmrQuote();
+    const ratesFetched = await zelcoreRates.getAll(zmrQuote);
+    const marketsUSDFetched = await zelcoreMarketsUSD.getAll(zmrQuote);
+    const ratesV2Fetched = await zelcoreRatesV2.getAll(zmrQuote);
 
     if (ratesFetched && ratesFetched[0]?.length > 20 && ratesFetched[1]) {
       if (Object.keys(ratesFetched[1]).length > 300) {
@@ -281,6 +285,19 @@ export async function serviceRefresher(): Promise<void> {
       const carried = (ratesV2.crypto ?? []).filter((c) => failedProviders.has(c.provider));
       ratesV2.crypto = replaceCryptoByKey([...carried, ...ratesV2Fetched.crypto]);
       ratesV2.errors = ratesV2Fetched.errors;
+    }
+
+    // ZMR fails closed: once NoirTrade has no quote left to serve (the
+    // last-known-good one expired), drop it from the stored responses.
+    // mergeDeep only adds and overwrites keys, and the v2 carry-forward
+    // re-adds the old coingecko/zecnero row whenever CoinGecko errors, so
+    // without this the last value would be served until a restart.
+    if (!hasZmrQuote()) {
+      delete rates[1][ZMR_SYMBOL];
+      delete marketsUSD[0][ZMR_SYMBOL];
+      if (ratesV2.crypto) {
+        ratesV2.crypto = ratesV2.crypto.filter((c) => !(c.provider === 'coingecko' && c.id === ZMR_ID));
+      }
     }
 
     log.info('Refreshment finished');

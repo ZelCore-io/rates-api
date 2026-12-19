@@ -1,6 +1,12 @@
 // Explicit factories rather than automocks, matching zelcoreRatesV2.spec.ts:
 // loading the real provider modules builds an AxiosWrapper at import time,
 // which these tests don't need.
+// NoirTrade (ZMR) is covered by tests/zecnero.spec.ts; keep it off the network here.
+jest.mock('../src/services/zecnero', () => ({
+  ...jest.requireActual('../src/services/zecnero'),
+  getZmrQuote: jest.fn(async () => null),
+  isZmrDegraded: jest.fn(() => false),
+}));
 jest.mock('../src/services/providers', () => ({
   __esModule: true,
   CoinGecko: { getInstance: jest.fn() },
@@ -12,6 +18,8 @@ jest.mock('../src/services/providers', () => ({
 import { CoinGecko, CryptoCompare, LiveCoinWatch } from '../src/services/providers';
 // eslint-disable-next-line import/first
 import { getAll } from '../src/services/zelcoreMarketsUSD';
+// eslint-disable-next-line import/first
+import { getZmrQuote, isZmrDegraded } from '../src/services/zecnero';
 
 const MockedCoinGecko = CoinGecko as jest.Mocked<typeof CoinGecko>;
 const MockedCryptoCompare = CryptoCompare as jest.Mocked<typeof CryptoCompare>;
@@ -91,4 +99,37 @@ it('keeps CoinGecko ONG and GLINK rows when CryptoCompare is down', async () => 
   expect(result[1].errors.cryptocompare).toBe(true);
   expect(result[0].ONG).toMatchObject({ rank: 550, market: 3 });
   expect(result[0].GLINK).toMatchObject({ rank: 9000, market: 6 });
+});
+
+describe('Zecnero (NoirTrade) market', () => {
+  beforeEach(() => {
+    MockedCryptoCompare.getInstance.mockReturnValue({
+      getMarketData: jest.fn().mockRejectedValue(new Error('down')),
+    } as never);
+  });
+
+  it('adds ZMR with its USDT volume in USD through CoinGecko Tether, as /v2/rates does', async () => {
+    MockedCoinGecko.getInstance.mockReturnValue({
+      getExchangeRates: jest.fn().mockResolvedValue([
+        { id: 'tether', symbol: 'usdt', current_price: 0.99 },
+      ]),
+    } as never);
+    (getZmrQuote as jest.Mock).mockResolvedValueOnce({
+      price: 0.6, volume: 1000, high: 0.81, low: 0.31,
+    });
+
+    const result = await getAll();
+
+    expect(result[0].ZMR).toEqual({
+      supply: 0, volume: 990, change: 0, market: 0,
+    });
+    expect(result[1].errors).not.toHaveProperty('noirtrade');
+  });
+
+  it('leaves ZMR out without a quote and flags errors.noirtrade when degraded', async () => {
+    (isZmrDegraded as jest.Mock).mockReturnValueOnce(true);
+    const result = await getAll();
+    expect(result[0]).not.toHaveProperty('ZMR');
+    expect(result[1].errors.noirtrade).toBe(true);
+  });
 });
