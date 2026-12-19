@@ -23,6 +23,9 @@ export async function getAll(): Promise<MarketsData> {
   const markets: MarketsData = [{}, { errors: {} }];
   const cmk: CurrencyMap = {};
   const errors: IErrorObject = { errors: {} };
+  // CoinGecko's Tether USD price, to convert ZMR's USDT volume to USD the
+  // same way /v2/rates does.
+  let tetherUsd: number | undefined;
 
   // Fetch results from CryptoCompare
   try {
@@ -51,6 +54,7 @@ export async function getAll(): Promise<MarketsData> {
   try {
     const coingecko = await CoinGecko.getInstance().getExchangeRates(coinAggregatorIDs.coingecko, 'usd');
 
+    tetherUsd = coingecko.find((coin) => coin.id === 'tether')?.current_price;
     coingecko.forEach((coin: CoinGeckoPrice) => {
       if (!cmk[coin.symbol.toUpperCase()]) {
         cmk[coin.symbol.toUpperCase()] = {
@@ -139,7 +143,7 @@ export async function getAll(): Promise<MarketsData> {
   cmk['USDC.E'] = cmk.USDC;
 
   // Zecnero: 24 h volume from NoirTrade's ZMR/USDT (see services/zecnero.ts).
-  const zmr = zmrMarket(await getZmrQuote());
+  const zmr = zmrMarket(await getZmrQuote(), tetherUsd);
   if (zmr) cmk[ZMR_SYMBOL] = zmr;
   if (isZmrDegraded()) errors.errors.noirtrade = true;
 

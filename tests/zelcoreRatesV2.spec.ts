@@ -316,7 +316,7 @@ describe('Zecnero (NoirTrade) row', () => {
     mockedGetBstockPrices.mockResolvedValue([]);
     mockedIsBstocksDegraded.mockReturnValue(false);
     (getZmrQuote as jest.Mock).mockResolvedValueOnce({
-      last: 0.6, volume: 2736, high: 0.81, low: 0.31,
+      price: 0.6, volume: 2736, high: 0.81, low: 0.31,
     });
 
     const result = await getAll();

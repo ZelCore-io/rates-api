@@ -153,10 +153,10 @@ export async function getAll(): Promise<RatesData> {
   efg.TUSDOLD = efg.TUSD;
   efg['USDC.E'] = efg.USDC;
 
-  // Zecnero: NoirTrade's ZMR/USDT last price, crossed to BTC through the
-  // USDT rate above (see services/zecnero.ts). Left out without either.
+  // Zecnero: NoirTrade's ZMR/USDT price, crossed to BTC through the USDT
+  // rate above (see services/zecnero.ts). Left out without either.
   const zmr = await getZmrQuote();
-  if (zmr && efg.USDT) efg[ZMR_SYMBOL] = zmr.last * efg.USDT;
+  if (zmr && efg.USDT) efg[ZMR_SYMBOL] = zmr.price * efg.USDT;
   if (isZmrDegraded()) errors.errors.noirtrade = true;
 
   // Fiat rates: CoinGecko's exchange_rates over BitPay, which quotes BTC ~1%

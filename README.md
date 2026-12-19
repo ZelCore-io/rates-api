@@ -91,17 +91,27 @@ API key). It is a single thin market, so treat the price as indicative.
 
 - `/v2/rates`: one entry `{ provider: "coingecko", id: "zecnero" }`, the same
   cross-repo contract as bStocks (ZelCore's coininfo gives zecnero
-  `coingeckoID: "zecnero"`). `rates.usd` = last price x CoinGecko's Tether
-  USD price; `rates.btc` = that divided by CoinGecko's Bitcoin USD price.
-  NoirTrade's own BTC/USDT book is not used. `volume` is the 24h USDT volume;
-  the ticker has no 24h change, so `change24h` is 0.
-- v1 `/rates`: `ZMR` in BTC (last price x the `USDT` BTC rate); v1 markets:
-  `ZMR` with its 24h volume.
+  `coingeckoID: "zecnero"`). The price is the median of last, bid and ask.
+  `rates.usd` = that price x CoinGecko's Tether USD price; `rates.btc` = that
+  divided by CoinGecko's Bitcoin USD price. NoirTrade's own BTC/USDT book is
+  not used. `volume` is the 24h USDT volume in USD (same Tether price). The
+  ticker has no 24h change, market cap or supply, so `change24h`, `market` and
+  `supply` are 0.
+- v1 `/rates`: `ZMR` in BTC (price x the `USDT` BTC rate); v1 markets: `ZMR`
+  with its 24h volume in USD, converted as on `/v2/rates`.
 - A ticker is used only with a positive last price, at least
-  `config.zmrMinVolumeUsdt` (25 USDT) traded in 24h, both sides of the book
-  quoted, and a last price within 2x of the bid/ask. Otherwise the last accepted quote is
-  served for up to `config.zmrLastGoodMaxAgeMs` (3 days) and
-  `errors.noirtrade` is set.
+  `config.zmrMinVolumeUsdt` (250 USDT) traded in 24h, both sides of the book
+  quoted and not crossed, a spread of at most `config.zmrMaxSpreadRatio` (30%)
+  of mid, a last price within 2x of the bid/ask and inside the 24h low/high,
+  and a price between `config.zmrMinPriceUsdt` and `config.zmrMaxPriceUsdt`
+  (0 and 100). A price more than `config.zmrMaxJumpRatio` (50%) from the last
+  accepted one is held back until it repeats, within 10% of itself, on 3
+  consecutive fetches. Meanwhile, or when a ticker fails, the last accepted
+  quote is served for up to `config.zmrLastGoodMaxAgeMs` (3 days) and
+  `errors.noirtrade` is set. After that ZMR is removed from `/rates`,
+  `/markets` and `/v2/rates`.
+- The tickers response, or a failure, is cached for 60 s
+  (`config.noirTradeCacheMs`); one try with a 5 s timeout, no retries.
 
 ## Update Documentation
 

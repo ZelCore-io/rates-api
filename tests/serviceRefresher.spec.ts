@@ -13,6 +13,10 @@ jest.mock('../src/services/zelcoreRatesV2', () => ({
   __esModule: true,
   default: { getAll: jest.fn() },
 }));
+jest.mock('../src/services/zecnero', () => ({
+  ...jest.requireActual('../src/services/zecnero'),
+  hasZmrQuote: jest.fn(() => true),
+}));
 
 // eslint-disable-next-line import/first
 import zelcoreRates from '../src/services/zelcoreRates';
@@ -21,7 +25,11 @@ import zelcoreMarketsUSD from '../src/services/zelcoreMarketsUSD';
 // eslint-disable-next-line import/first
 import zelcoreRatesV2 from '../src/services/zelcoreRatesV2';
 // eslint-disable-next-line import/first
-import { serviceRefresher, getRatesV2 } from '../src/services/apiServices';
+import {
+  serviceRefresher, getRatesV2, getRates, getMarketsUsd,
+} from '../src/services/apiServices';
+// eslint-disable-next-line import/first
+import { hasZmrQuote } from '../src/services/zecnero';
 
 const mockedRates = zelcoreRates as jest.Mocked<typeof zelcoreRates>;
 const mockedMarkets = zelcoreMarketsUSD as jest.Mocked<typeof zelcoreMarketsUSD>;
@@ -144,5 +152,88 @@ describe('serviceRefresher — small-provider-outage carry-forward (finding 2)',
     const payload = captureRatesV2();
     expect(payload.crypto.find((c) => c.id === 'delisted-coin')).toBeUndefined();
     expect(payload.crypto).toHaveLength(358); // 319 + 39, no carry-forward
+  });
+});
+
+// Review M1: mergeDeep only adds keys, and the v2 carry-forward re-adds a
+// CoinGecko-provider row whenever CoinGecko errors, so an expired ZMR quote
+// used to stay on /rates, /markets and (in a CoinGecko outage) /v2/rates.
+describe('serviceRefresher — ZMR fails closed once its quote expires (M1)', () => {
+  const keys = (n: number, extra: Record<string, unknown> = {}) => ({
+    ...Object.fromEntries(Array.from({ length: n }, (_, i) => [`C${i}`, 1])),
+    ...extra,
+  });
+  const zmrRowOf = (usd: number): CryptoPrice => ({
+    id: 'zecnero', provider: 'coingecko', rates: { usd, btc: usd / 100_000 }, supply: 0, volume: 1, change24h: 0, market: 0,
+  });
+  const capture = (handler: typeof getRates) => {
+    const json = jest.fn();
+    handler({} as Request, { json } as unknown as Response);
+    return json.mock.calls[0][0];
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.clearAllMocks();
+    (hasZmrQuote as jest.Mock).mockReturnValue(true);
+  });
+
+  it('drops ZMR from v1 rates, markets and the carried v2 row', async () => {
+    // Cycle 1: ZMR priced everywhere.
+    mockedRates.getAll.mockResolvedValueOnce([makeFiat(25), keys(310, { ZMR: 0.000006 }), { errors: {} }] as never);
+    mockedMarkets.getAll.mockResolvedValueOnce([keys(310, {
+      ZMR: {
+        supply: 0, volume: 1, change: 0, market: 0,
+      },
+    }), { errors: {} }] as never);
+    mockedRatesV2.getAll.mockResolvedValueOnce({
+      crypto: [...makeCoins('coingecko', 320), zmrRowOf(0.6)],
+      fiat: makeFiat(25),
+      errors: {},
+    });
+    serviceRefresher();
+    await flush();
+
+    expect(capture(getRates)[1].ZMR).toBe(0.000006);
+    expect(capture(getMarketsUsd)[0].ZMR).toBeDefined();
+    expect(captureRatesV2().crypto.find((c) => c.id === 'zecnero')).toBeDefined();
+
+    // Cycle 2: the last-known-good quote has expired, and CoinGecko errors,
+    // so the carry-forward would bring the old zecnero row back.
+    (hasZmrQuote as jest.Mock).mockReturnValue(false);
+    mockedRates.getAll.mockResolvedValueOnce([makeFiat(25), keys(310), { errors: { noirtrade: true } }] as never);
+    mockedMarkets.getAll.mockResolvedValueOnce([keys(310), { errors: { noirtrade: true } }] as never);
+    mockedRatesV2.getAll.mockResolvedValueOnce({
+      crypto: makeCoins('cryptocompare', 320),
+      fiat: makeFiat(25),
+      errors: { coingecko: true, noirtrade: true },
+    });
+    serviceRefresher();
+    await flush();
+
+    expect(capture(getRates)[1]).not.toHaveProperty('ZMR');
+    expect(capture(getMarketsUsd)[0]).not.toHaveProperty('ZMR');
+    const v2 = captureRatesV2();
+    expect(v2.crypto.find((c) => c.id === 'zecnero')).toBeUndefined();
+    expect(v2.crypto.filter((c) => c.provider === 'coingecko')).toHaveLength(320); // other rows still carried
+  });
+
+  it('keeps ZMR while a quote is still served', async () => {
+    mockedRates.getAll.mockResolvedValueOnce([makeFiat(25), keys(310, { ZMR: 0.000007 }), { errors: {} }] as never);
+    mockedMarkets.getAll.mockResolvedValueOnce([keys(310), { errors: {} }] as never);
+    mockedRatesV2.getAll.mockResolvedValueOnce({
+      crypto: [...makeCoins('coingecko', 320), zmrRowOf(0.7)],
+      fiat: makeFiat(25),
+      errors: {},
+    });
+    serviceRefresher();
+    await flush();
+
+    expect(capture(getRates)[1].ZMR).toBe(0.000007);
+    expect(captureRatesV2().crypto.find((c) => c.id === 'zecnero')?.rates.usd).toBe(0.7);
   });
 });

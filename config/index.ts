@@ -146,15 +146,30 @@ export const config = {
   // NoirTrade's ZMR/USDT (public tickers, no key). See services/zecnero.ts.
   noirTradeUrl: 'https://noirtrade.com/api/v1/',
   // The three refreshers (v1 rates, v1 markets, v2 rates) run back to back
-  // every 30 s; one tickers response serves all three.
-  noirTradeCacheMs: 20 * 1000,
+  // every 30 s plus fetch time; one tickers response (or one failure) serves
+  // a whole cycle, so v1 and v2 always price ZMR from the same ticker.
+  noirTradeCacheMs: 60 * 1000,
+  // One try, no retries: an outage costs a cycle at most this long once.
+  noirTradeTimeoutMs: 5 * 1000,
   // How long the last accepted ZMR price is served after NoirTrade stops
   // giving a usable one (outage, junk print, no trade in 24 h). A thin new
   // market can go quiet for a day, so this spans a weekend, not a week.
   zmrLastGoodMaxAgeMs: 3 * 24 * 60 * 60 * 1000,
-  // A fresh ZMR price needs at least this much USDT traded in 24 h, so a
-  // single dust trade on the thin book can't set it.
-  zmrMinVolumeUsdt: 25,
+  // Guards for ZMR's single thin market (see rejectReason in
+  // services/zecnero.ts). Prices are in USDT, taken as ~USD.
+  // At least this much USDT traded in 24 h, so dust trades can't set it.
+  zmrMinVolumeUsdt: 250,
+  // Widest accepted spread, as (ask - bid) / mid.
+  zmrMaxSpreadRatio: 0.3,
+  // Absolute sanity bounds: the price must be > min and < max.
+  zmrMinPriceUsdt: 0,
+  zmrMaxPriceUsdt: 100,
+  // A price more than this ratio away from the last accepted one is held
+  // back (the last accepted one is served) until it persists, within
+  // zmrJumpConfirmRatio of itself, for zmrJumpConfirmRuns consecutive fetches.
+  zmrMaxJumpRatio: 0.5,
+  zmrJumpConfirmRatio: 0.1,
+  zmrJumpConfirmRuns: 3,
 };
 
 export default config;
