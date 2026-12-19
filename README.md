@@ -83,6 +83,25 @@ come straight from Binance's public Spot API (no API key required):
   bStocks partner guide's "display-only during halts is acceptable" allowance.
 - Toggle via `config.bStocksEnabled` (`config/index.ts`).
 
+## Zecnero (ZMR, NoirTrade)
+
+Zecnero is on no aggregator yet. `services/zecnero.ts` prices it from
+NoirTrade's public `GET https://noirtrade.com/api/v1/tickers` (`ZMR_USDT`, no
+API key). It is a single thin market, so treat the price as indicative.
+
+- `/v2/rates`: one entry `{ provider: "coingecko", id: "zecnero" }`, the same
+  cross-repo contract as bStocks (ZelCore's coininfo gives zecnero
+  `coingeckoID: "zecnero"`). `rates.usd` = last price x CoinGecko's Tether
+  USD price; `rates.btc` = that divided by CoinGecko's Bitcoin USD price.
+  NoirTrade's own BTC/USDT book is not used. `volume` is the 24h USDT volume;
+  the ticker has no 24h change, so `change24h` is 0.
+- v1 `/rates`: `ZMR` in BTC (last price x the `USDT` BTC rate); v1 markets:
+  `ZMR` with its 24h volume.
+- A ticker is used only with a positive last price, some 24h volume, and a
+  last price within 2x of the bid/ask. Otherwise the last accepted quote is
+  served for up to `config.zmrLastGoodMaxAgeMs` (3 days) and
+  `errors.noirtrade` is set.
+
 ## Update Documentation
 
 To update typedoc documentation please run.
