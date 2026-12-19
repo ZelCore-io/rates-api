@@ -95,10 +95,11 @@ API key). It is a single thin market, so treat the price as indicative.
   `rates.usd` = that price x CoinGecko's Tether USD price; `rates.btc` = that
   divided by CoinGecko's Bitcoin USD price. NoirTrade's own BTC/USDT book is
   not used. `volume` is the 24h USDT volume in USD (same Tether price). The
-  ticker has no 24h change, market cap or supply, so `change24h`, `market` and
-  `supply` are 0.
+  ticker has no market cap or supply, so `market` and `supply` are 0.
+  `change24h` and `change7d` come from our own price history (below).
 - v1 `/rates`: `ZMR` in BTC (price x the `USDT` BTC rate); v1 markets: `ZMR`
-  with its 24h volume in USD, converted as on `/v2/rates`.
+  with its 24h volume in USD, converted as on `/v2/rates`, and `change` /
+  `change7d` as on `/v2/rates`.
 - A ticker is used only with a positive last price, at least
   `config.zmrMinVolumeUsdt` (250 USDT) traded in 24h, both sides of the book
   quoted and not crossed, a spread of at most `config.zmrMaxSpreadRatio` (30%)
@@ -126,7 +127,10 @@ API key). It is a single thin market, so treat the price as indicative.
   accepted quote expired), the first price is served only after
   `config.zmrColdStartRuns` (5) consistent fetches of the last 9, so ZMR is
   absent for about 5 minutes after a deploy. The anchor is then filled to 30
-  samples with the median of those fetches.
+  samples with the median of those fetches. A restart with our own stored
+  samples from the last 30 minutes (`config.zmrWarmStartMaxAgeMs`) skips this:
+  the anchor starts from their median and the first fetch in band of it is
+  served at once.
 - Residual risk: someone who controls this thin book can still move the price.
   To move the anchor by up to 1.5x they need more accepted prints at the new
   level than the anchor holds other samples: 16, also right after a cold start
@@ -147,6 +151,35 @@ API key). It is a single thin market, so treat the price as indicative.
   markets and v2 rates. The tickers response, or a failure, is cached for 60 s
   (`config.noirTradeCacheMs`); one try, no retries, and a 5 s bound on the
   whole request.
+
+### ZMR price history (24h and 7d change)
+
+`services/zmrHistory.ts` keeps ZMR's price history in a local SQLite file
+(better-sqlite3, WAL mode), one per server:
+
+- Path: `config.ratesHistoryDbFile`, default `data/rates-history.sqlite` in the
+  checkout (`data/` is gitignored, so `git pull` deploys keep it). Override
+  with the `RATES_HISTORY_DB` env var. Keep the file (and its `-wal`/`-shm`
+  files) across deploys; deleting it only loses history.
+- `price_samples(coin, ts, usd, btc, source)`: one accepted price per 10 min
+  (`source = 'rates-api'`, only fresh prices, never a last-known-good one),
+  kept 8 days. When the last 24h has a gap over 1h or does not reach back 24h
+  (a fresh install, downtime), it is prefilled from NoirTrade's public
+  `GET /api/v1/historical_trades?ticker_id=ZMR_USDT&limit=1000` (at most 500
+  trades, about 2 days; fetched at most every 30 min): trades are bucketed to
+  10 min, median price per bucket, `source = 'noirtrade-trades'`, `btc` null,
+  and never overwrite a bucket that already has a sample.
+- `price_hourly(coin, hour_ts, open_usd, usd, btc, samples, source)`: each
+  closed hour rolled up from the samples (`usd` is the close), kept 365 days.
+- `change24h` = (price / sample nearest 24h ago - 1) x 100, using a sample
+  within 1h of 24h ago; 0 when there is none. `change7d` likewise with the
+  sample within 3h of 7 days ago, else the nearest hourly close; left out of
+  the row until then.
+- Rows read back are validated (price within the absolute bounds, timestamp
+  in the window, known source). A file SQLite can't open is moved aside as
+  `<file>.corrupt-<ms>` and a new one is created. If better-sqlite3 fails to
+  load (a native module: run `npm install` on deploy), history is kept in
+  memory only and the service still serves rates.
 
 ## Update Documentation
 

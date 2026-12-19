@@ -20,6 +20,26 @@ export interface NoirTradeTicker {
   low: string;
 }
 
+/**
+ * One trade from NoirTrade's public `GET /api/v1/historical_trades`. Prices
+ * and volumes are decimal strings; `trade_timestamp` is a millisecond epoch
+ * string. Untrusted: services/zmrHistory.ts checks every field.
+ */
+export interface NoirTradeTrade {
+  trade_id: number;
+  price: string;
+  base_volume: string;
+  target_volume: string;
+  trade_timestamp: string;
+  type: string;
+}
+
+/** `historical_trades` answers `{ buy: [...], sell: [...] }`. */
+export interface NoirTradeTrades {
+  buy: unknown[];
+  sell: unknown[];
+}
+
 /** The tickers body is ~10 KB; refuse anything past 1 MB instead of buffering it. */
 const MAX_BODY_BYTES = 1024 * 1024;
 
@@ -45,6 +65,8 @@ export class NoirTrade {
   private readonly client: AxiosWrapper;
 
   private cache: { at: number; data: NoirTradeTicker[] } | { at: number; error: unknown } | null = null;
+
+  private tradesCache: { at: number; data: NoirTradeTrades } | { at: number; error: unknown } | null = null;
 
   constructor() {
     if (NoirTrade.instance) {
@@ -92,10 +114,47 @@ export class NoirTrade {
     }
   }
 
-  /** Drops the cached tickers. Test-only. */
+  /**
+   * The latest trades of one market (NoirTrade returns at most 500, about two
+   * days of ZMR/USDT in December 2026; `start_time` is ignored, so older
+   * trades can't be paged). Cached, success or failure, for
+   * `config.noirTradeTradesCacheMs`: it is only needed to prefill the ZMR
+   * price history (see services/zmrHistory.ts), never on every cycle.
+   *
+   * @throws The underlying Axios error, or an Error when the body is not `{ buy, sell }` arrays.
+   */
+  public async getHistoricalTrades(tickerId: string): Promise<NoirTradeTrades> {
+    const { tradesCache } = this;
+    if (tradesCache && Date.now() - tradesCache.at < config.noirTradeTradesCacheMs) {
+      if ('error' in tradesCache) throw tradesCache.error;
+      return tradesCache.data;
+    }
+    try {
+      const response = await this.client.get('historical_trades', {
+        params: { ticker_id: tickerId, limit: 1000 },
+        headers: { 'User-Agent': 'rates-api/1.0' },
+        maxContentLength: MAX_BODY_BYTES,
+        maxBodyLength: MAX_BODY_BYTES,
+        signal: AbortSignal.timeout(config.noirTradeTimeoutMs),
+      });
+      const body = response.data as Partial<NoirTradeTrades> | null;
+      if (!body || typeof body !== 'object' || !Array.isArray(body.buy) || !Array.isArray(body.sell)) {
+        throw new Error('NoirTrade historical_trades: unexpected response');
+      }
+      const data = { buy: body.buy, sell: body.sell };
+      this.tradesCache = { at: Date.now(), data };
+      return data;
+    } catch (error) {
+      this.tradesCache = { at: Date.now(), error };
+      throw error;
+    }
+  }
+
+  /** Drops the cached tickers and trades. Test-only. */
   // eslint-disable-next-line no-underscore-dangle, @typescript-eslint/naming-convention
   public _clearCacheForTests(): void {
     this.cache = null;
+    this.tradesCache = null;
   }
 }
 

@@ -3,6 +3,9 @@ import * as log from '../lib/log';
 import { NoirTrade } from './providers/noirTrade';
 import type { NoirTradeTicker } from './providers/noirTrade';
 import type { CryptoPrice, ICurrencyData } from '../types';
+import {
+  maybePrefill, openZmrHistory, recordZmrSample, warmStart, zmrChanges,
+} from './zmrHistory';
 
 /**
  * Zecnero (ZMR) pricing from NoirTrade's ZMR/USDT market.
@@ -46,6 +49,9 @@ let recent: (number | null)[] = [];
 /** The tickers array (or error) last evaluated, so the refreshers of one cycle,
  * which share one cached fetch, count as one fetch for the guards. */
 let lastSeen: unknown = null;
+/** When the anchor samples came from the stored history at startup (see
+ * `startZmrHistory`): the newest stored sample's time. */
+let warmAt: number | null = null;
 
 // eslint-disable-next-line no-underscore-dangle, @typescript-eslint/naming-convention
 export function _clearZmrForTests(): void {
@@ -54,6 +60,7 @@ export function _clearZmrForTests(): void {
   history = [];
   recent = [];
   lastSeen = null;
+  warmAt = null;
 }
 
 /** A finite number from a decimal string or a number; NaN for anything else
@@ -143,7 +150,39 @@ function note(held: number | null): void {
  * tickers, outages, held-back jumps) leave it where it is.
  */
 function anchor(): number | null {
-  return lastGood && history.length ? median(history) : null;
+  if (!history.length) return null;
+  const warm = warmAt !== null && Date.now() - warmAt <= config.zmrWarmStartMaxAgeMs;
+  return lastGood || warm ? median(history) : null;
+}
+
+/**
+ * Starts the anchor from a price we accepted before a restart, `at` ms
+ * epoch, padded to `config.zmrAnchorSamples` like a confirmed cold start. It
+ * counts only while `at` is under `config.zmrWarmStartMaxAgeMs` old; the
+ * first fetch in band of it is then served at once, and every other guard
+ * applies as before.
+ */
+export function warmZmrAnchor(price: number, at: number): void {
+  if (lastGood || !(price > config.zmrMinPriceUsdt && price < config.zmrMaxPriceUsdt)) return;
+  history = Array<number>(config.zmrAnchorSamples).fill(price);
+  warmAt = at;
+}
+
+/**
+ * Opens the ZMR price history (see services/zmrHistory.ts), warms the anchor
+ * from it when its last samples are recent, and starts a prefill from
+ * NoirTrade's trades when it has gaps. Call once at startup. Never throws.
+ *
+ * @param file - The SQLite file; `config.ratesHistoryDbFile` by default.
+ */
+export function startZmrHistory(file?: string, now: number = Date.now()): void {
+  openZmrHistory(file, now);
+  const warm = warmStart(now);
+  if (warm) {
+    warmZmrAnchor(warm.price, warm.at);
+    log.info(`ZMR anchor warmed from stored history: ${warm.price}`);
+  }
+  maybePrefill(now);
 }
 
 /**
@@ -232,6 +271,8 @@ export async function getZmrQuote(): Promise<ZmrQuote | null> {
   lastSeen = tickers;
   freshLastRun = false;
   const now = Date.now();
+  // Fill history gaps from NoirTrade's trades, in the background.
+  maybePrefill(now);
   try {
     const t = (tickers as unknown[]).find(
       (x): x is NoirTradeTicker => x !== null && typeof x === 'object' && (x as NoirTradeTicker).ticker_id === ZMR_PAIR,
@@ -296,15 +337,20 @@ export function zmrRow(quote: ZmrQuote | null, bitcoinUsd: number | undefined, t
   if (!quote || !bitcoinUsd || !(bitcoinUsd > 0)) return null;
   const usdt = usdPerUsdt(tetherUsd);
   const usd = quote.price * usdt;
+  // The ticker has no change fields: they come from our own price history.
+  // Only a fresh price joins it; a last-known-good one would flatten it.
+  const { change24h, change7d } = zmrChanges(usd);
+  if (!isZmrDegraded()) recordZmrSample(usd, usd / bitcoinUsd);
   // `rank` is left out, as on the bStock rows: rank 0 would sort first.
-  // The ticker has no 24 h change, so change24h stays 0.
+  // `change7d` is left out until 7 days of history exist.
   return {
     id: ZMR_ID,
     provider: 'coingecko',
     rates: { btc: usd / bitcoinUsd, usd },
     supply: 0,
     volume: quote.volume * usdt,
-    change24h: 0,
+    change24h,
+    ...(change7d !== undefined ? { change7d } : {}),
     market: 0,
     total_supply: 0,
   };
@@ -318,7 +364,10 @@ export function zmrRow(quote: ZmrQuote | null, bitcoinUsd: number | undefined, t
  */
 export function zmrMarket(quote: ZmrQuote | null, tetherUsd: number | undefined): ICurrencyData | null {
   if (!quote) return null;
+  const usdt = usdPerUsdt(tetherUsd);
+  // Same changes as the /v2/rates row (see zmrRow); read-only here.
+  const { change24h, change7d } = zmrChanges(quote.price * usdt);
   return {
-    supply: 0, volume: quote.volume * usdPerUsdt(tetherUsd), change: 0, market: 0,
+    supply: 0, volume: quote.volume * usdt, change: change24h, market: 0, ...(change7d !== undefined ? { change7d } : {}),
   };
 }

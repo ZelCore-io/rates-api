@@ -4,6 +4,7 @@ import config from './config';
 import app from './src/lib/server';
 import * as log from './src/lib/log';
 import apiServices from './src/services/apiServices';
+import { startZmrHistory } from './src/services/zecnero';
 
 const server = http.createServer(app);
 const { port } = config.server;
@@ -29,6 +30,9 @@ function startService(): void {
     }, 1000); // Retry after 1 second
   }
 }
+
+// ZMR price history (24 h / 7 d change) from its local SQLite file.
+startZmrHistory();
 
 log.info('Starting data refresher');
 // First, initialize by fetching data from repositories
